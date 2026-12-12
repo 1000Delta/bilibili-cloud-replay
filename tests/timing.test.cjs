@@ -125,3 +125,19 @@ test('preview failure falls back once without a retry loop',async()=>{
  let calls=0;const view=C.replayPreview(async()=>{calls++;throw Error('offline')});
  assert.equal(await view.at(1),null);assert.equal(await view.at(2),null);assert.equal(calls,1);view.close();
 });
+
+test('playback starts inside the clicked fragment, reuses init and stops at the recording gap',async()=>{
+ const list='#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:4,\na.m4s\n#EXTINF:4,\nb.m4s\n#EXTINF:4,\nc.m4s';
+ const calls=[],controller=new AbortController(),read=async(url,signal,manifest)=>{calls.push(url.split('/').pop());return manifest?list:new Blob(['mock']);};
+ const stream=C.replayPlayback([{start:100,end:112,url:'https://test.bilivideo.com/demo.m3u8'}],[[100,107],[108,112]],103,read,controller.signal);
+ const first=await stream.next();assert.equal(first.value.offset,3);assert.deepEqual(calls,['demo.m3u8','init.mp4','a.m4s']);
+ const second=await stream.next();assert.equal(second.value.start,104);assert.equal(second.value.end,107);
+ assert.equal((await stream.next()).done,true);assert.deepEqual(calls,['demo.m3u8','init.mp4','a.m4s','b.m4s']);
+});
+test('playback cancellation prevents subsequent fragment downloads',async()=>{
+ const controller=new AbortController(),calls=[];
+ const stream=C.replayPlayback([{start:100,end:108,url:'https://test.bilivideo.com/demo.m3u8'}],[[100,108]],101,async(url,signal,manifest)=>{
+   calls.push(url);return manifest?'#EXTM3U\n#EXTINF:4,\na.m4s\n#EXTINF:4,\nb.m4s':new Blob(['mock']);
+ },controller.signal);
+ await stream.next();controller.abort();assert((await stream.next()).done);assert.equal(calls.length,2);
+});

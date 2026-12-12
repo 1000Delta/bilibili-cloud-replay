@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.14.0
+// @version      0.14.1
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -1028,6 +1028,34 @@
       }
     };
   }
+  // Playback follows the recording clock, independently of the editable cuts.
+  async function* replayPlayback(sources,ranges,anchor,read,signal){
+    const range=ranges.find(([a,b])=>anchor>=a&&anchor<b);
+    assert(range,'该时间没有可用录像');
+    let at=anchor,initURL,init;
+    while(at<range[1]&&!signal.aborted){
+      const row=sources.find(r=>r.start<=at&&at<r.end);
+      assert(row,'该时间没有可播放的视频流');
+      const parts=replayPlaylist(await read(row.url,signal,true),row.url);
+      const limit=Math.min(range[1],row.end);
+      for(const part of parts){
+        const start=row.start+part.start,end=Math.min(row.start+part.end,limit);
+        if(end<=at)continue;
+        if(start>at+.001)return;
+        if(signal.aborted)return;
+        if(initURL!==part.init){
+          initURL=part.init;init=initURL?await read(initURL,signal,false):null;
+        }
+        if(signal.aborted)return;
+        const media=await read(part.url,signal,false);
+        if(signal.aborted)return;
+        yield {blob:new Blob(init?[init,media]:[media],{type:'video/mp4'}),start,end,offset:Math.max(0,at-start)};
+        at=end;
+        if(at>=limit)break;
+      }
+      if(at<limit)return;
+    }
+  }
   async function readReplayMedia(url,signal,playlist){
     const limit=playlist?8*1024*1024:64*1024*1024;
     replayMediaURL(url);
@@ -1719,7 +1747,7 @@
       }return changed;}
     };
   }
-  const core={replayPlaylist,replayPreview,replayMediaURL,keywordCuts,suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
+  const core={replayPlayback,replayPlaylist,replayPreview,replayMediaURL,keywordCuts,suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
   if(typeof module==='object'&&module.exports) {module.exports=core;return;}
   if(window.top!==window.self) return;
   const env={
@@ -2374,10 +2402,11 @@
     const heading=el('h3','弹幕与切片 · '+session.topic),intro=el('p',`时间均相对本场开播 ${stamp(session.start)}。手动切片可与已有回放重叠。勾选下方追加选项可同时投稿本场尚可发布的默认回放。编辑时可临时超长，标红片段须拆至 1:59:50 内才能应用；专题段拆分当前段，可删除不需要的前后部分。`,'note');
     const notice=el('p','','notice'),segments=el('div',undefined,'segments'),bar=el('div',undefined,'bar'),hover=el('p','时轴按分钟聚集弹幕，悬停查看摘要，点击筛选该分钟。','note');
     const timeline=el('section',undefined,'timeline-panel'),axisScroll=el('div',undefined,'axis-scroll'),axisCanvas=el('div',undefined,'axis-canvas'),axis=el('div',undefined,'cut-axis');
-    const timelineHeader=el('div',undefined,'timeline-header');timelineHeader.append(el('strong','剪辑时间轴'),el('span','拖动三角调整分界 · 灰色区域不参与切片投稿','note'));const zoom=el('select');zoom.setAttribute('aria-label','时间轴缩放');for(const n of [1,2,4,8]){const option=el('option',n+'×');option.value=n;zoom.append(option);}zoom.onchange=()=>{axisCanvas.style.width=(Number(zoom.value)*100)+'%';};timelineHeader.append(zoom);axisCanvas.append(axis,bar);axisScroll.append(axisCanvas);timeline.append(timelineHeader,axisScroll,hover);
+    const timelineHeader=el('div',undefined,'timeline-header');timelineHeader.append(el('strong','剪辑时间轴'),el('span','点击时间轴播放 · 拖动三角调整分界 · 灰色区域不参与切片投稿','note'));const zoom=el('select');zoom.setAttribute('aria-label','时间轴缩放');for(const n of [1,2,4,8]){const option=el('option',n+'×');option.value=n;zoom.append(option);}zoom.onchange=()=>{axisCanvas.style.width=(Number(zoom.value)*100)+'%';};timelineHeader.append(zoom);axisCanvas.append(axis,bar);axisScroll.append(axisCanvas);timeline.append(timelineHeader,axisScroll,hover);
     const splitButton=button('手动切分',()=>{
       const enabled=splitButton.getAttribute('aria-pressed')!=='true';
       splitButton.setAttribute('aria-pressed',String(enabled));
+      if(enabled)stopPlayback();
       axis.classList.toggle('splitting',enabled);
       splitButton.textContent=enabled?'退出切分':'手动切分';
     },actionSlot(timelineHeader));
@@ -2423,6 +2452,98 @@
     const makePreview=()=>replayPreview(()=>engine.replaySources(snapshot,session),readReplayMedia);
     let videoPreview=makePreview();
     videoMode.onchange=()=>{hideFrame();videoPreview.close();if(videoMode.checked)engine.previewStreams.delete(session);videoPreview=makePreview();};
+    const player=el('section',undefined,'replay-player'),screen=el('video'),playTools=el('div',undefined,'row');
+    player.hidden=true;screen.playsInline=true;screen.preload='auto';screen.muted=true;
+    screen.setAttribute('aria-label','锚点回放');player.append(screen,playTools);axisScroll.after(player);
+    style.textContent+=`
+      .replay-player{margin:12px 0;border-radius:10px;overflow:hidden;background:#102235;color:#fff}
+      .replay-player video{display:block;width:100%;height:clamp(160px,34vh,380px);object-fit:contain;background:#09121e}
+      .replay-player .row{padding:8px 12px;margin:0;flex-wrap:wrap;gap:8px}
+      .replay-player button{color:#194561;margin:0}
+      .replay-player output{font:13px ui-monospace,monospace;margin-right:auto}
+      .replay-position{position:absolute;top:40px;height:62px;width:2px;background:#ffbd47;box-shadow:0 0 3px #422500;z-index:5;pointer-events:none}
+      .cut-axis:not(.splitting){cursor:pointer}
+    `;
+    const playLine=el('div',undefined,'replay-position'),playClock=el('output'),playState=el('span');
+    playLine.hidden=true;playState.setAttribute('role','status');playTools.append(playClock);
+    let playback=null,anchorTime=0;
+    const togglePlay=button('暂停',()=>{
+      if(!playback)return;
+      if(screen.paused)resumeVideo(playback);else screen.pause();
+    },playTools);
+    button('从锚点重播',()=>startPlayback(anchorTime),playTools);
+    const sound=button('开启声音',()=>{screen.muted=!screen.muted;sound.textContent=screen.muted?'开启声音':'静音';},playTools);
+    button('关闭播放',()=>stopPlayback(),playTools);playTools.append(playState);
+    function releaseVideo(){
+      screen.onplay=screen.onpause=screen.onended=screen.onerror=screen.ontimeupdate=screen.onloadeddata=screen.onseeked=null;
+      screen.pause();
+      if(screen.hasAttribute('src')){const url=screen.src;screen.removeAttribute('src');screen.load();URL.revokeObjectURL(url);}
+    }
+    function stopPlayback(message=''){
+      const prev=playback;playback=null;
+      if(prev){clearTimeout(prev.timer);prev.controller.abort();void prev.iterator?.return().catch(()=>{});}
+      releaseVideo();playLine.hidden=player.hidden=!message;
+      togglePlay.disabled=true;playState.textContent=message;
+    }
+    function positionVideo(at){
+      playLine.hidden=false;playLine.style.left=((at-session.start)/span*100)+'%';
+      playClock.textContent='锚点 '+cutClock(anchorTime-session.start)+' · 当前 '+cutClock(at-session.start);
+    }
+    function resumeVideo(run){
+      screen.play().catch(()=>{if(playback===run){togglePlay.textContent='继续播放';playState.textContent='请点击继续播放';}});
+    }
+    async function startPlayback(at){
+      stopPlayback();hideFrame();anchorTime=at;positionVideo(at);
+      player.hidden=false;playState.textContent='正在定位录像…';
+      player.scrollIntoView({block:'nearest',inline:'nearest'});
+      const run={controller:new AbortController()};playback=run;
+      const fail=()=>{if(playback===run)stopPlayback('无法播放，请重试或切换请求方式');};
+      const timed=()=>{clearTimeout(run.timer);run.timer=setTimeout(fail,15000);};
+      timed();
+      try{
+        assert(session.ranges.some(([a,b])=>a<=at&&at<b),'录像缺口');
+        const sources=await engine.replaySources(snapshot,session);
+        if(playback!==run)return;
+        run.iterator=replayPlayback(sources,session.ranges,at,readReplayMedia,run.controller.signal);
+        const next=()=>run.iterator.next().catch(()=>({failed:true}));
+        async function showPart(promise){
+          timed();togglePlay.disabled=true;
+          const result=await promise;
+          if(playback!==run)return;
+          if(result.failed||engine.snapshot!==snapshot||engine.scannedAccount()!==snapshot.uid)return fail();
+          if(result.done)return stopPlayback('已到可用录像末尾');
+          const part=result.value;
+          releaseVideo();
+          let base=0,advanced=false,queued;
+          const advance=()=>{
+            if(advanced||playback!==run)return;
+            advanced=true;screen.pause();playState.textContent='正在续播…';
+            void showPart(queued||next()).catch(fail);
+          };
+          screen.onerror=fail;screen.onended=advance;
+          screen.onplay=()=>{togglePlay.textContent='暂停';playState.textContent='播放中';};
+          screen.onpause=()=>{togglePlay.textContent='继续播放';playState.textContent='已暂停';};
+          screen.onloadeddata=()=>{
+            base=screen.currentTime;
+            const ready=()=>{
+              screen.onseeked=null;clearTimeout(run.timer);togglePlay.disabled=false;
+              positionVideo(part.start+part.offset);
+              queued=next();resumeVideo(run);
+            };
+            if(!part.offset)return ready();
+            if(base+part.offset>=screen.duration)return fail();
+            screen.onseeked=ready;screen.currentTime=base+part.offset;
+          };
+          screen.ontimeupdate=()=>{
+            if(togglePlay.disabled||advanced)return;
+            const current=part.start+Math.max(0,screen.currentTime-base);
+            if(current>=part.end)advance();else positionVideo(current);
+          };
+          screen.src=URL.createObjectURL(part.blob);
+        }
+        await showPart(next());
+      }catch{fail();}
+    }
     function getFrame(ts){
       if(frameCache.has(ts))return Promise.resolve(frameCache.get(ts));
       if(!requests.has(ts)){
@@ -2439,7 +2560,7 @@
       clearTimeout(frameTimer);version++;pending=null;popup.hidden=cursor.hidden=true;
     }
     function clearFrames(){
-      hideFrame();clearTimeout(stripTimer);stripVersion++;observer.disconnect();frameCache.clear();videoPreview.close();
+      stopPlayback();hideFrame();clearTimeout(stripTimer);stripVersion++;observer.disconnect();frameCache.clear();videoPreview.close();
     }
     function pointerTime(x){
       const rect=axis.getBoundingClientRect();
@@ -2489,7 +2610,12 @@
     axis.onpointerleave=axisScroll.onscroll=dialog.onscroll=hideFrame;
     axis.onpointercancel=hideFrame;
     axis.onclick=event=>{
-      if(busy||!axis.classList.contains('splitting')||event.target.closest('.boundary'))return;
+      if(busy||event.target.closest('.boundary'))return;
+      if(!axis.classList.contains('splitting')){
+        const at=Math.min(session.end-1,pointerTime(event.clientX));
+        if(!session.ranges.some(([a,b])=>a<=at&&at<b)){stopPlayback();reportAt(axisScroll,'该时间位于录像缺口，请选择其他位置');return;}
+        void startPlayback(at);return;
+      }
       try{
         const at=pointerTime(event.clientX),next=splitAtTimes(cuts,[at]);
         assert(next.length>cuts.length,'请点击片段内部，避开已有分界或录像缺口');
@@ -2666,7 +2792,7 @@
           const move=event=>{if(event.pointerId!==pointer)return;const n=session.start+Math.round((event.clientX-rect.left)/rect.width*length);moveBoundary(index,field,n,true);drawCuts(false);paintAxis();notice.textContent='拖动分界会同步更新相邻两段；方向键微调 1 秒，Shift + 方向键微调 10 秒。';};
           const end=event=>{if(event.pointerId!==pointer)return;if(event.type==='pointercancel')cuts=initial;h.onpointermove=h.onpointerup=h.onpointercancel=h.onlostpointercapture=null;try{h.releasePointerCapture(pointer);}catch(_){}finish();};h.onpointermove=move;h.onpointerup=h.onpointercancel=h.onlostpointercapture=end;
         };
-      }axis.append(cursor);axis.insertBefore(strip,axis.querySelector('.cut-band'));paintAxis();
+      }axis.append(cursor,playLine);axis.insertBefore(strip,axis.querySelector('.cut-band'));paintAxis();
     }
     function paintAxis(){
       const length=session.end-session.start;for(const band of axis.querySelectorAll('.cut-band')){const c=cuts[Number(band.dataset.index)];band.style.left=((c.start-session.start)/length*100)+'%';band.style.width=((c.end-c.start)/length*100)+'%';}

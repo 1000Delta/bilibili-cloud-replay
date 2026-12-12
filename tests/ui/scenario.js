@@ -251,10 +251,17 @@
     check(preview.querySelector('img')?.alt===cutClock(Math.round((longEnd-start)*.35)),'paused cursor loads the correct timestamp');
     check(preview.textContent.includes('关键帧（近似）')&&streamReads===1,'unavailable stream falls back visibly without repeated stream requests');
     timeline.dispatchEvent(new PointerEvent('pointerleave'));check(preview.hidden,'leaving axis hides preview');
+    const clickSecond=f=>Math.round((Math.floor(timelineRect.left+timelineRect.width*f)-timelineRect.left)/timelineRect.width*(longEnd-start));
     const oldCount=t().querySelectorAll('.segment').length;
     tb('手动切分').click();pointer(.2,'click');
     check(t().querySelectorAll('.segment').length===oldCount+1,'timeline click inserts one manual boundary');
+    const playbackPanel=t().querySelector('.replay-player');
+    check(playbackPanel.hidden,'manual split does not start playback');
     tb('退出切分').click();pointer(.3,'click');
+    check(!playbackPanel.hidden&&playbackPanel.querySelector('output').textContent.includes(cutClock(clickSecond(.3)))&&playbackPanel.querySelector('video').muted,'normal click opens muted playback under the timeline at its anchor');
+    pointer(.4,'click');await tick();
+    check(playbackPanel.querySelector('output').textContent.includes(cutClock(clickSecond(.4)))&&playbackPanel.textContent.includes('无法播放'),'new anchor replaces stale playback and unavailable video is reported');
+    tb('关闭播放').click();check(playbackPanel.hidden&&t().querySelector('.replay-position').hidden,'closing playback hides its marker');
     check(t().querySelectorAll('.segment').length===oldCount+1,'ordinary axis clicks leave cuts unchanged');
     check(t().querySelector('.filmstrip').clientWidth===timeline.clientWidth&&t().querySelector('.filmstrip span[style]'),'time-sampled thumbnails fill the timeline');
     // Cover images use the same viewer inside a clipped review-list container.
