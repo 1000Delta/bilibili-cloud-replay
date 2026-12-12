@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.10.2
+// @version      0.10.3
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -1704,17 +1704,32 @@
     const layer=el('div'),shadow=layer.attachShadow({mode:'open'}),dialog=el('dialog'),style=el('style');editLayer=layer;
     style.textContent=`dialog{box-sizing:border-box;width:min(900px,94vw);max-height:90vh;border:1px solid #ccdbe7;border-radius:12px;padding:22px;color:#243b50;font:14px/1.6 system-ui;background:#fff}dialog::backdrop{background:#10243d70}h2{margin-top:0}button,input,textarea,select{font:inherit}button{cursor:pointer;padding:6px 12px;margin:4px;border:1px solid #b9cedb;border-radius:6px;background:#f4f9fc;color:#176589}button:disabled{opacity:.5;cursor:default}input:not([type=checkbox]),textarea{box-sizing:border-box;width:100%;padding:7px;border:1px solid #bdcdd9;border-radius:5px}textarea{min-height:70px}label{display:block;margin:8px 0}fieldset{margin:12px 0;border:1px solid #d5e1ea;border-radius:7px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f2f6f9;padding:12px}.status{color:#9c4d12}.actions{position:sticky;bottom:0;background:white;padding:8px 0}.candidates label{display:inline-flex;gap:5px;margin-right:12px}.candidates input[type=text]{width:150px}.hint{color:#586d7d;font-size:12px}`;
     style.textContent+=EDIT_DIFF_CSS+'.edit-cover{max-width:240px;max-height:140px;object-fit:contain;display:block;border-radius:6px}.cover-compare{display:flex;gap:12px;flex-wrap:wrap}';
-    const heading=el('h2',infos.length===1?'继续编辑稿件':'历史投稿批量编辑'),hint=el('p',infos.length===1?'打开后自动读取最新稿件，再预览修改。保存可能触发重新审核；“已投稿”不代表审核通过。':'先选择稿件并读取最新信息，再预览修改。保存可能触发重新审核；“已投稿”不代表审核通过。'),content=el('div'),notice=el('p','','status'),actions=el('div',undefined,'actions');notice.setAttribute('role','status');
+    const heading=el('h2',infos.length===1?'继续编辑稿件':'历史投稿批量编辑'),hint=el('p',infos.length===1?'打开后自动读取最新稿件，修改对照表会自动更新。保存可能触发重新审核；“已投稿”不代表审核通过。':'先选择稿件并读取最新信息，修改对照表会自动更新。保存可能触发重新审核；“已投稿”不代表审核通过。'),content=el('div'),notice=el('p','','status'),actions=el('div',undefined,'actions');notice.setAttribute('role','status');
     const transportLabel=el('label','请求方式'),editTransport=el('select');editTransport.setAttribute('aria-label','稿件编辑请求方式');
     for(const [value,text]of [['page-fetch','页面 fetch'],['extension-http','扩展 HTTP']]){const option=el('option',text);option.value=value;editTransport.append(option);}editTransport.value=env.transport();
     editTransport.onchange=()=>{GM_setValue('request-mode-v1',editTransport.value);invalidate();};transportLabel.append(editTransport,el('small',' 读取遇到 CORS 可手动改用扩展 HTTP；发送后不会自动切换重试。','hint'));
     dialog.append(heading,hint,transportLabel,content,notice,actions);shadow.append(style,dialog);document.body.append(layer);dialog.showModal();
     let busy=false,preview=null,session=null,entries=[],previewBox=null;const objectURLs=new Set(),issuedChoices=new Set();
-    const close=()=>{if(busy){manuscriptEditor.stop();notice.textContent='已停止后续任务，请等当前请求结束后关闭。';return;}for(const url of objectURLs)URL.revokeObjectURL(url);for(const id of issuedChoices)manuscriptEditor.coverChoices.delete(id);layer.remove();editLayer=null;renderBusy();};
+    const close=()=>{if(busy){manuscriptEditor.stop();notice.textContent='已停止后续任务，请等当前请求结束后关闭。';return;}clearPreview();for(const url of objectURLs)URL.revokeObjectURL(url);for(const id of issuedChoices)manuscriptEditor.coverChoices.delete(id);layer.remove();editLayer=null;renderBusy();};
     dialog.oncancel=e=>{e.preventDefault();close();};button('关闭',close,actions);
     const stop=button('停止后续',()=>{manuscriptEditor.stop();notice.textContent='已请求停止，当前请求无法撤销。';},actions);stop.disabled=true;
     const setBusy=value=>{busy=value;active=value;editTransport.disabled=value;renderBusy();for(const n of content.querySelectorAll('button,input,textarea,select'))n.disabled=value||n.dataset.unavailable==='true';stop.disabled=!value;save.disabled=value||!preview;check.disabled=value||!preview;};
-    const invalidate=()=>{preview=null;if(previewBox)previewBox.replaceChildren();save.disabled=true;check.disabled=true;notice.textContent='草稿已变化，请重新生成预览。';};
+    let refreshQueued=false;
+    function clearPreview(){
+      if(preview)manuscriptEditor.plans.delete(preview.token);
+      preview=null;
+      save.disabled=check.disabled=true;
+    }
+    function invalidate(){
+      if(!previewBox||!layer.isConnected)return;
+      clearPreview();
+      if(refreshQueued)return;
+      refreshQueued=true;
+      queueMicrotask(()=>{
+        refreshQueued=false;
+        if(layer.isConnected)refreshPreview();
+      });
+    }
     async function work(fn){if(busy)return;setBusy(true);try{await fn();}catch(error){notice.textContent=error.message;}finally{setBusy(false);}}
     function field(parent,title,value='',multiline=false){const label=el('label',title),input=el(multiline?'textarea':'input');input.value=value;input.setAttribute('aria-label',title);input.oninput=invalidate;label.append(input);parent.append(label);return input;}
     const save=button('确认保存预览中的修改',()=>work(async()=>{
@@ -1745,19 +1760,27 @@
         entry.tagsUI=tagChooser(box,{uid:session.uid,label:'av'+item.aid,title:()=>title.value,existing:()=>tags.value.split(',')},invalidate);
         const coverBox=el('div'),image=el('img'),coverNote=el('p','当前封面；随机预览不会上传。','hint');image.className='edit-cover';image.alt='封面预览 · av'+item.aid;image.referrerPolicy='no-referrer';image.src=coverURL(item.data.archive.cover);coverBox.append(image,coverNote);
         button('随机更新封面',()=>work(async()=>{
-          invalidate();const choice=await manuscriptEditor.randomCover(session,item.aid,entry.coverChoice);issuedChoices.add(choice.id);
-          const url=URL.createObjectURL(choice.blob);objectURLs.add(url);entry.coverChoice={...choice,url};entry.coverReady=false;coverNote.textContent=choice.label+'；请核对后生成修改预览。';
-          image.onload=()=>{entry.coverReady=true;};image.onerror=()=>{entry.coverReady=false;coverNote.textContent='所选封面预览失败，请重新随机或保留当前封面。';invalidate();};image.src=url;
+          const choice=await manuscriptEditor.randomCover(session,item.aid,entry.coverChoice);issuedChoices.add(choice.id);
+          const url=URL.createObjectURL(choice.blob);objectURLs.add(url);entry.coverChoice={...choice,url};entry.coverReady=false;coverNote.textContent=choice.label;
+          invalidate();
+          image.onload=()=>{entry.coverReady=true;invalidate();};image.onerror=()=>{entry.coverReady=false;coverNote.textContent='所选封面预览失败，请重新随机或保留当前封面。';invalidate();};image.src=url;
         }),coverBox);
         button('保留当前封面',()=>{entry.coverChoice=null;entry.coverReady=true;image.onload=image.onerror=null;image.src=coverURL(item.data.archive.cover);coverNote.textContent='保留当前封面';invalidate();},coverBox);
         box.append(candidates,coverBox,el('p','分区、全部分P等设置保留。富文本简介请使用创作中心编辑。','hint'),result);link('打开创作中心','https://member.bilibili.com/platform/upload-manager/article',box);content.append(box);entries.push(entry);
       }
-      button('生成修改前后预览',()=>{try{
+      previewBox=el('div');content.append(previewBox);
+      invalidate();
+    }
+    function refreshPreview(){
+      try{
         assert(entries.every(e=>!e.coverChoice||e.coverReady),'请等待所选封面预览成功，或保留当前封面');
         const operations=Object.fromEntries(entries.map(e=>[e.aid,{title:e.title.value,tags:uniqueTags([...e.tags.value.split(','),...e.tagsUI.values()]),descMode:'replace',desc:e.desc.value,...(e.coverChoice?{coverChoiceId:e.coverChoice.id}:{})}]));preview=manuscriptEditor.preview(session,operations);previewBox.replaceChildren();
         for(const item of preview.items)renderManuscriptDiff(previewBox,item,entries.find(e=>e.aid===item.aid).coverChoice);
-        save.disabled=false;check.disabled=false;notice.textContent='请核对下方全部变更，再点击“确认保存预览中的修改”。预览后服务器数据变化将标记冲突。';
-      }catch(error){invalidate();notice.textContent=error.message;}},content);previewBox=el('div');content.append(previewBox);
+        save.disabled=check.disabled=busy;
+        notice.textContent='预览随草稿自动更新。请核对上方变更后确认保存。';
+      }catch(error){
+        clearPreview();previewBox.replaceChildren();notice.textContent=error.message;
+      }
     }
     const choices=[];
     for(const info of infos){const label=el('label'),input=el('input');input.type='checkbox';let valid=true;try{manuscriptIdentity(info);}catch(_){valid=false;}input.checked=valid&&infos.length===1;input.disabled=!valid;input.dataset.unavailable=String(!valid);label.append(input,document.createTextNode(info.title+' · '+info.state+(valid?'':' · 等待稿件ID，不能编辑')));content.append(label);choices.push({info,input,valid});}
