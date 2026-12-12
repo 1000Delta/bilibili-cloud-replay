@@ -181,3 +181,12 @@ test('cut drafts survive reload, isolate accounts and prune only confirmed clips
  now+=13*86400;assert.equal(open().get('u','42'),undefined);
  assert.equal(data.get('cut-drafts-v1-u'),'{}');
 });
+
+test('native player starts audible without overriding an existing positive volume',()=>{
+ for(const volume of [0,0.2,1]){
+   const video={volume,muted:true};
+   C.enableNativeAudio(video);
+   assert.equal(video.muted,false);
+   assert.equal(video.volume,volume||0.5);
+ }
+});

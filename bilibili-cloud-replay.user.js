@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.15.1
+// @version      0.15.2
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -1764,6 +1764,10 @@
     return url.href;
   }
   // Only a dedicated, direct child of the replay center can accept playback commands.
+  function enableNativeAudio(video){
+    if(video.volume===0)video.volume=0.5;
+    video.muted=false;
+  }
   function nativeChild(){
     const id=location.hash.match(/^#bcr-preview=([a-f0-9-]{36})$/)?.[1];
     if(!id||window.parent===window||window.parent!==window.top||location.pathname!==QUICK_PATH)return;
@@ -1796,7 +1800,8 @@
     const poll=setInterval(()=>{
       const v=document.querySelector('.section-selector-player-wrapper .flex-box>.container .player-wrapper video:not(.framer)');
       if(!v||!Number.isFinite(v.duration)||v.duration<=0||v.readyState<1||!document.querySelector('.container .control-bar-publish'))return;
-      clearInterval(poll);video=v;video.muted=true;video.pause();
+      clearInterval(poll);video=v;video.pause();
+      enableNativeAudio(video);
       for(const type of ['timeupdate','play','pause','seeked','ended'])video.addEventListener(type,state);
       video.addEventListener('error',()=>send('error'));
       // Let the official initial highlight seek finish before setting the requested anchor.
@@ -1866,7 +1871,7 @@
       }
     };
   }
-  const core={createCutDrafts,nativeTime,nativeURL,replayPlayback,replayPlaylist,replayPreview,replayMediaURL,keywordCuts,suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
+  const core={enableNativeAudio,createCutDrafts,nativeTime,nativeURL,replayPlayback,replayPlaylist,replayPreview,replayMediaURL,keywordCuts,suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
   if(typeof module==='object'&&module.exports) {module.exports=core;return;}
   if(location.origin===LIVE_ORIGIN){nativeChild();return;}
   if(window.top!==window.self) return;
