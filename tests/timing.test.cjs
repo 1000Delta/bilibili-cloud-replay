@@ -96,8 +96,8 @@ test('split preserves exact coverage and can isolate a complete existing segment
 test('cut validation rejects gaps, overlaps, zero length, >7190s, missing topic and >99 parts',()=>{const s={ranges:[[0,100],[110,10000]]};for(const cuts of [[{start:0,end:110,topic:'a'}],[{start:0,end:20,topic:'a'},{start:19,end:30,topic:'b'}],[{start:0,end:0,topic:'a'}],[{start:110,end:8000,topic:'a'}],[{start:0,end:10,topic:''}],Array.from({length:100},(_,i)=>({start:i,end:i+1,topic:'a'}))])assert.throws(()=>C.validateCuts(s,cuts));assert.equal(C.validateCuts(s,[{start:110,end:7300,topic:'a'}]).length,1);});
 test('ASS downloader restricts URLs and strips credentials',async()=>{for(const u of ['http://i0.hdslb.com/a','https://hdslb.com.evil.test/a','https://user:pass@i0.hdslb.com/a','https://127.0.0.1/a'])assert.throws(()=>C.assURL(u));let args;const read=C.createASSReader({mode:()=> 'page-fetch',controller:()=>new AbortController(),fetch:async(u,o)=>{args=o;return {status:200,url:u,text:async()=>ASS};}});assert.equal(await read('https://i0.hdslb.com/a'),ASS);assert.equal(args.credentials,'omit');assert.equal(args.redirect,'error');});
 test('danmaku reads only sessionData and does not persist private text',async()=>{const f=fixture(),r=await f.engine.danmaku(f.session.liveKey,'original');assert.equal(r.rows.length,2);assert.equal(f.calls.length,1);assert.equal(f.calls[0].method,'GET');assert.equal(f.calls[0].p.start_tm,C.stamp(f.session.start));assert.equal(JSON.stringify(f.store).includes('测试用户'),false);});
-test('revising drafts changes keys, keeps broadcast date, invalidates covers and never posts',async()=>{const f=fixture(),s=f.session.start;f.engine.coverOptions.set(f.key,new Set(['old']));const result=await f.engine.reviseCuts('original',[f.key],f.session.liveKey,C.splitAround(f.draft,0,s+60,s+120,'专题'));assert.equal(result.keys.length,3);assert.notEqual(result.plan.token,'original');assert.equal(f.engine.coverOptions.size,0);for(const c of result.plan.clips){assert.equal(c.broadcastStart,s);assert.ok(c.title.includes(C.date(s)));assert.equal(c.key,`${f.session.liveKey}:${c.start}:${c.end}`);}assert.equal(f.calls.length,0);await assert.rejects(()=>f.engine.reviseCuts('original',[f.key],f.session.liveKey,f.draft));});
-test('revising refuses previously attempted, stale, expanded or overlapping published ranges',async()=>{for(const kind of ['attempt','stale','expand','remote']){const f=fixture();if(kind==='attempt')f.store={version:1,tasks:{[f.key]:{attempts:1,state:'unknown'}}};if(kind==='stale')f.env.now=()=>f.session.end+2000;if(kind==='expand')f.draft[0].start--;if(kind==='remote')f.engine.rememberPublications('123',[{av_title:'其他标题',start_tm:C.stamp(f.session.start),end_tm:C.stamp(f.session.end),av_status:2}]);await assert.rejects(()=>f.engine.reviseCuts('original',[f.key],f.session.liveKey,f.draft));assert.equal(f.engine.snapshot.token,'original');}});
+test('revising drafts changes keys, keeps broadcast date, invalidates covers and never posts',async()=>{const f=fixture(),s=f.session.start;f.env.now=()=>f.session.end+7200;f.engine.coverOptions.set(f.key,new Set(['old']));const result=await f.engine.reviseCuts('original',[f.key],f.session.liveKey,C.splitAround(f.draft,0,s+60,s+120,'专题'));assert.equal(result.keys.length,3);assert.notEqual(result.plan.token,'original');assert.equal(f.engine.coverOptions.size,0);for(const c of result.plan.clips){assert.equal(c.broadcastStart,s);assert.ok(c.title.includes(C.date(s)));assert.equal(c.key,`${f.session.liveKey}:${c.start}:${c.end}`);}assert.equal(f.calls.length,0);await assert.rejects(()=>f.engine.reviseCuts('original',[f.key],f.session.liveKey,f.draft));});
+test('revising refuses previously attempted, stale, expanded or overlapping published ranges',async()=>{for(const kind of ['attempt','stale','expand','remote']){const f=fixture();if(kind==='attempt')f.store={version:1,tasks:{[f.key]:{attempts:1,state:'unknown'}}};if(kind==='stale')f.engine.snapshot.token='replacement';if(kind==='expand')f.draft[0].start--;if(kind==='remote')f.engine.rememberPublications('123',[{av_title:'其他标题',start_tm:C.stamp(f.session.start),end_tm:C.stamp(f.session.end),av_status:2}]);await assert.rejects(()=>f.engine.reviseCuts('original',[f.key],f.session.liveKey,f.draft));assert.equal(f.engine.snapshot.token,kind==='stale'?'replacement':'original');}});
 
 test('long editor drafts remain blocked by strict application validation',()=>{const session={ranges:[[0,15000]]},cuts=[{start:0,end:7250,topic:'左'},{start:7250,end:14380,topic:'右'}];assert.equal(C.validateCuts(session,cuts,true).length,2);assert.throws(()=>C.validateCuts(session,cuts),/1:59:50/);assert.throws(()=>C.validateCuts(session,[...cuts,{start:14000,end:15000,topic:'重叠'}],true),/重叠/);});
 test('boundary preview reads frames without saving or changing cover choices',async()=>{const f=fixture(),times=[];f.env.csrf=()=> 'a'.repeat(32);f.env.request=async(url,p,method)=>{assert.equal(url,C.ROUTES.frames);assert.equal(method,'POST');times.push(Number(p.time_list));return {http:200,json:{code:0,data:{list:[{ts:Number(p.time_list),url:'https://i0.hdslb.com/bfs/live/mock.jpg'}]}}};};const a=await f.engine.boundaryFrame('original',f.session.liveKey,f.session.start+300);assert.equal(a.ts,f.session.start+300);const b=await f.engine.boundaryFrame('original',f.session.liveKey,f.session.end);assert.equal(b.ts,f.session.end-1);assert.equal(b.boundary,f.session.end);assert.equal(f.engine.coverOptions.size,0);assert.deepEqual(f.store,{version:1,tasks:{}});await assert.rejects(()=>f.engine.boundaryFrame('original',f.session.liveKey,f.session.end+1));assert.equal(times.length,2);});
@@ -158,4 +158,26 @@ test('native embed URL contains only the session, time bounds and local handshak
  assert.equal(u.pathname,'/web-cut/quick-publish.html');
  assert.deepEqual([...u.searchParams.keys()],['live_key','start_time','end_time']);
  assert.equal(u.hash,'#bcr-preview=demo');assert(!u.href.includes('private'));
+});
+
+test('cut drafts survive reload, isolate accounts and prune only confirmed clips without renewing expiry',()=>{
+ const data=new Map();let now=500;
+ const open=()=>C.createCutDrafts(k=>data.get(k)||'{}',(k,v)=>data.set(k,v),()=>now);
+ const cuts=[{start:1,end:2,topic:'a',url:'private'},{start:2,end:3,topic:'b',publish:false}];
+ const clip={liveKey:'42',key:'manual:42:1:2'},other={liveKey:'42',key:'42:1:2'};
+ open().save('u','42',cuts,true,false);
+ open().title('u',clip,'custom');open().title('u',other,'default title');
+ assert.equal(open().get('v','42'),undefined);
+ assert.equal(open().get('u','43'),undefined);
+ assert.ok(!JSON.stringify([...data]).includes('private'));
+ now+=86400;
+ for(const state of ['unknown','rejected','sending']){
+   open().prune('u',{[clip.key]:{state}});
+   assert.equal(open().get('u','42').titles[clip.key],'custom');
+ }
+ open().prune('u',{[clip.key]:{state:'accepted'}});
+ const d=open().get('u','42');
+ assert.deepEqual(d.cuts,[cuts[1]]);assert.deepEqual(d.titles,{[other.key]:'default title'});
+ now+=13*86400;assert.equal(open().get('u','42'),undefined);
+ assert.equal(data.get('cut-drafts-v1-u'),'{}');
 });

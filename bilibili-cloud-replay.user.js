@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.15.0
+// @version      0.15.1
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -652,7 +652,7 @@
     }
     async planHighlights(token,keys,liveKey,drafts,includeDefaults,highlightPrefix=false){
       const snapshot=this.snapshot;
-      assert(snapshot?.token===token&&this.env.now()-snapshot.created<900,'计划已过期，请重新扫描');
+      assert(snapshot&&snapshot.token===token,'计划已改变，请重新确认');
       return this.env.lock(snapshot.uid,async()=>{
         const ledger=await this.load(snapshot.uid);
         assert(this.snapshot===snapshot&&this.scannedAccount()===snapshot.uid,'计划或账号已改变');
@@ -686,7 +686,7 @@
       });
     }
     async reviseCuts(token,keys,liveKey,drafts) {
-      const snapshot=this.snapshot;assert(snapshot?.token===token&&this.env.now()-snapshot.created<900,'计划已过期，请重新扫描');assert(this.scannedAccount()===snapshot.uid,'登录账号已改变');
+      const snapshot=this.snapshot;assert(snapshot&&snapshot.token===token,'计划已改变，请重新确认');assert(this.scannedAccount()===snapshot.uid,'登录账号已改变');
       return this.env.lock(snapshot.uid,async()=>{
         assert(this.snapshot===snapshot,'计划已改变');const ledger=await this.load(snapshot.uid),selected=new Set(keys),old=snapshot.clips.filter(c=>selected.has(c.key)),session=snapshot.sessions.find(s=>s.liveKey===liveKey);
         assert(old.length===selected.size&&old.length&&old.every(c=>c.liveKey===liveKey&&!c.blocked&&!ledger.tasks[c.key]?.attempts),'仅可调整本场尚未尝试投稿的片段');
@@ -703,7 +703,7 @@
     }
     stop() {this.stopped=true;}
     async prepareReview(token) {
-      const plan=this.snapshot;assert(plan&&plan.token===token&&this.env.now()-plan.created<900,'计划已过期，请重新扫描');
+      const plan=this.snapshot;assert(plan&&plan.token===token,'计划已改变，请重新确认');
       if(plan.publicationsComplete!==false)return plan;
       return this.env.lock(plan.uid,async()=>{
         await this.ensurePublications(plan.uid);
@@ -723,7 +723,7 @@
     }
     beginReview(token,keys) {
       const plan=this.snapshot;
-      assert(plan&&plan.token===token&&this.env.now()-plan.created<900,'计划已过期，请重新扫描');
+      assert(plan&&plan.token===token,'计划已改变，请重新确认');
       assert(plan.publicationsComplete!==false,'请先完整核对投稿并重新确认标题');
       this.reviewSession={plan,keys:new Set(keys)};return this.reviewSession;
     }
@@ -731,7 +731,6 @@
     reviewCurrent(plan,key) {return this.reviewSession?.plan===plan&&this.reviewSession.keys.has(key);}
     async replaySources(plan,session){
       assert(this.snapshot===plan&&this.scannedAccount()===plan.uid,'计划或账号已改变');
-      assert(this.env.now()-plan.created<900||this.reviewSession?.plan===plan,'计划已过期');
       let list=this.previewStreams.get(session);
       if(!list){
         const data=await this.call('streams',{live_key:session.liveKey,start_time:session.start,end_time:session.end});
@@ -743,7 +742,6 @@
     async boundaryFrame(token,liveKey,boundary) {
       const plan=this.snapshot,session=plan?.sessions.find(s=>s.liveKey===liveKey);
       assert(session&&plan.token===token&&this.scannedAccount()===plan.uid,'计划或账号已改变');
-      assert(this.env.now()-plan.created<900||this.reviewSession?.plan===plan,'计划已过期，请重新扫描');
       assert(Number.isInteger(boundary),'分界时间无效');
       // End-exclusive ranges: at a gap/end boundary show the final available second.
       const range=session.ranges?.find(([a,b])=>boundary>=a&&boundary<b)||session.ranges?.find(([,b])=>boundary===b);
@@ -754,7 +752,7 @@
     }
     async randomCover(key,previous,restoreTimestamp) {
       const plan=this.snapshot,clip=plan?.clips.find(c=>c.key===key);
-      assert(clip&&(!clip.blocked||this.reviewCurrent(plan,key)&&['rejected','remote_failed'].includes(clip.state)),'片段不可用，请重新扫描');assert(this.reviewCurrent(plan,key)||this.env.now()-plan.created<900,'计划已超过15分钟，请重新扫描');
+      assert(clip&&(!clip.blocked||this.reviewCurrent(plan,key)&&['rejected','remote_failed'].includes(clip.state)),'片段不可用，请重新扫描');
       assert(this.scannedAccount()===plan.uid,'登录账号已改变，停止读取封面');
       const csrf=this.env.csrf();assert(/^[0-9a-f]{32}$/i.test(csrf),'未取得有效CSRF，请检查登录状态');
       const ts=restoreTimestamp===undefined?randomFrameTimestamp(clip,previous,this.env.random||Math.random):restoreTimestamp;assert(Number.isInteger(ts)&&ts>=clip.start&&ts<clip.end,'保存的封面时间不在当前片段内');
@@ -1816,7 +1814,59 @@
       }catch{send('error');}
     });
   }
-  const core={nativeTime,nativeURL,replayPlayback,replayPlaylist,replayPreview,replayMediaURL,keywordCuts,suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
+  function createCutDrafts(read,write,now){
+    const manualKey=(live,c)=>'manual:'+live+':'+c.start+':'+c.end;
+    function access(uid,change){
+      const key='cut-drafts-v1-'+uid,raw=read(key),all=JSON.parse(raw);
+      for(const [live,d] of Object.entries(all)){
+        if(!(d?.updated>now()-14*86400))delete all[live];
+      }
+      const result=change(all);
+      for(const [live,d] of Object.entries(all)){
+        if(!d.cuts?.length&&!Object.keys(d.titles).length)delete all[live];
+      }
+      const value=JSON.stringify(all);
+      if(value!==raw)write(key,value);
+      return result;
+    }
+    function edit(uid,live,change){
+      access(uid,all=>{
+        const d=all[live]??={titles:{}};
+        change(d);
+        d.updated=now();
+      });
+    }
+    return {
+      get:(uid,live)=>access(uid,all=>all[live]),
+      save(uid,live,cuts,prefix,append){
+        edit(uid,live,d=>{
+          const next=new Map(cuts.map(c=>[manualKey(live,c),c.topic]));
+          for(const c of d.cuts||[]){
+            const key=manualKey(live,c);
+            if(d.prefix!==prefix||next.get(key)!==c.topic)delete d.titles[key];
+          }
+          d.cuts=cuts.map(({start,end,topic,publish})=>({start,end,topic,publish:publish!==false}));
+          d.prefix=prefix;d.append=append;
+        });
+      },
+      title(uid,clip,value){
+        edit(uid,clip.liveKey,d=>{
+          if(value==null)delete d.titles[clip.key];
+          else d.titles[clip.key]=value;
+        });
+      },
+      prune(uid,tasks){
+        const done=k=>['accepted','processing','posted'].includes(tasks[k]?.state);
+        access(uid,all=>{
+          for(const [live,d] of Object.entries(all)){
+            if(d.cuts)d.cuts=d.cuts.filter(c=>!done(manualKey(live,c)));
+            for(const key of Object.keys(d.titles))if(done(key))delete d.titles[key];
+          }
+        });
+      }
+    };
+  }
+  const core={createCutDrafts,nativeTime,nativeURL,replayPlayback,replayPlaylist,replayPreview,replayMediaURL,keywordCuts,suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
   if(typeof module==='object'&&module.exports) {module.exports=core;return;}
   if(location.origin===LIVE_ORIGIN){nativeChild();return;}
   if(window.top!==window.self) return;
@@ -1842,6 +1892,11 @@
   };
   const pageTracker=createListPageTracker(),request=env.request;
   env.request=async(url,params,...args)=>{const route=Object.keys(ROUTES).find(key=>ROUTES[key]===url),finish=pageTracker.start(route,params);try{return await request(url,params,...args);}finally{finish();}};
+  const cutDrafts=createCutDrafts(key=>GM_getValue(key,'{}'),(key,value)=>GM_setValue(key,value),env.now);
+  function readDraft(uid,live){
+    try{return cutDrafts.get(uid,live);}
+    catch{addLog('切片草稿读取失败','error');}
+  }
   const engine=new Engine(env);
   let host,root,plan=null,active=false,batchActive=false,invalid=false,tab='plan',ledger={version:1,tasks:{}},uid='',phase={text:'等待扫描'},filterText='',filterState='all';
   const chosen=new Set(),topics={},logs=[];
@@ -2309,6 +2364,7 @@
     root.querySelector('.progress-box').classList.toggle('idle',!active);
   }
   function syncLedger(account,next) {
+    try{cutDrafts.prune(account,next.tasks);}catch{addLog('清理已投稿草稿失败','error');}
     uid=account;const previous=ledger;ledger=structuredClone(next);
     for(const [key,t]of Object.entries(ledger.tasks))if(t.state!==previous.tasks[key]?.state&&['sending','accepted','processing','posted','unknown','remote_failed','rejected'].includes(t.state))addLog(`${t.clip?.title||'任务'}：${LABEL[t.state]||t.state}`,['unknown','remote_failed','rejected'].includes(t.state)?'error':'info');
     if(plan)for(const c of plan.clips){const t=ledger.tasks[c.key];if(t){if(t.approvedTitle&&t.attempts>0){c.automaticTitle=t.automaticTitle||c.automaticTitle||c.title;c.title=t.approvedTitle;}c.state=t.state;if(t.publications)c.publications=t.publications;c.message=c.planConflict?'固定编号发生冲突，请人工核对':t.message||'';c.blocked=!!c.planConflict||BLOCKED.has(t.state);if(c.blocked)chosen.delete(c.key);}}
@@ -2463,7 +2519,18 @@
   }
   function timingEditor(snapshot,liveKey,selectedKeys,onApplied) {
     if(timingLayer)return;const session=snapshot.sessions.find(s=>s.liveKey===liveKey),selected=snapshot.clips.filter(c=>selectedKeys.includes(c.key)&&c.liveKey===liveKey);
+    const draft=readDraft(snapshot.uid,liveKey);
+    const source=snapshot.clips.filter(c=>c.liveKey===liveKey&&!c.manual);
     const original=selected.some(c=>c.manual)?selected.filter(c=>c.manual):selected;
+    let scope=original,initialized=false;
+    const draftStatus=el('small','调整将自动保存到本机，保留 14 天','note');
+    function saveDraft(){
+      if(!initialized||closed)return;
+      try{
+        cutDrafts.save(snapshot.uid,liveKey,cuts,prefixChoice.checked,appendReplay.checked);
+        draftStatus.textContent='草稿已保存到本机 · 保留 14 天';
+      }catch{draftStatus.textContent='草稿保存失败，请先记录时间和标题再刷新';}
+    }
     let cuts=original.map(c=>({start:c.start,end:c.end,topic:c.topic})),rows=[],closed=false,busy=false,page=0,minute=null;
     const layer=el('div'),shadow=layer.attachShadow({mode:'open'}),dialog=el('dialog'),style=el('style'),disposeZoom=installFrameZoom(dialog);timingLayer=layer;layer.id='bcr-timing';
     style.textContent=`:host{font:14px/1.5 system-ui;color:#263445}*{box-sizing:border-box}dialog{width:min(1000px,95vw);max-height:92vh;overflow:auto;border:1px solid #d9e3ed;border-radius:14px;padding:22px;color:#263445}dialog::backdrop{background:#12243599}button,input{font:inherit}button{padding:6px 10px;margin:3px;border:1px solid #cad8e4;border-radius:6px;background:white;cursor:pointer}button:disabled{opacity:.45;cursor:not-allowed}input{padding:5px;border:1px solid #cad8e4;border-radius:5px}input[type=range]{width:100%;accent-color:#00a1d6;padding:0}input[type=text]{max-width:100%}.bar{position:relative;height:56px;margin:12px 0;background:#eef6fa;border-radius:6px}.bar button{position:absolute;top:4px;margin:0;transform:translateX(-50%);padding:2px;min-width:8px;background:#87cfe7;font-size:10px}.segments{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:10px}.segment{padding:12px;border:1px solid #dae5ed;border-radius:8px;background:#f8fbfd}.segment label{display:block;margin:5px 0}.segment input[type=text]{width:120px}.segment .topic{width:100%!important}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}table{width:100%;border-collapse:collapse;table-layout:fixed}td,th{text-align:left;padding:7px;border-bottom:1px solid #e6edf3;overflow-wrap:anywhere;white-space:pre-wrap}th:first-child{width:100px}th:nth-child(2){width:120px}th:last-child{width:100px}.notice{white-space:pre-wrap;color:#926021}.note{font-size:12px;color:#6b7c8c}h3{margin-top:0}.primary{background:#00a1d6;color:white}.list{max-height:320px;overflow:auto}`;
@@ -2925,7 +2992,7 @@
     }
     function boundary(index,field){
       const c=cuts[index],adjIndex=field==='start'?index-1:index+1,other=field==='start'?'end':'start',linked=cuts[adjIndex]?.[other]===c[field];
-      const range=merge(original.map(c=>[c.start,c.end])).find(([a,b])=>c.start>=a&&c.end<=b);
+      const range=merge(scope.map(c=>[c.start,c.end])).find(([a,b])=>c.start>=a&&c.end<=b);
       let min=field==='start'?range[0]:c.start+1,max=field==='start'?c.end-1:range[1];
       if(linked){const adj=cuts[adjIndex];if(field==='start')min=Math.max(min,adj.start+1);else max=Math.min(max,adj.end-1);}
       else if(cuts[adjIndex]){if(field==='start')min=Math.max(min,cuts[adjIndex].end);else max=Math.min(max,cuts[adjIndex].start);}
@@ -2978,9 +3045,10 @@
         const ratio=(n-session.start)/length;h.style.left=(ratio*100)+'%';h.dataset.edge=ratio<.05?'left':ratio>.95?'right':'';h.setAttribute('aria-valuenow',String(n-session.start));h.setAttribute('aria-valuetext',cutClock(n-session.start));h.querySelector('span').textContent=cutClock(n-session.start);}
     }
     function drawCuts(redraw=true){
+      if(redraw)saveDraft();
       count.textContent='手动切片 '+cuts.filter(c=>c.publish!==false).length+' / '+cuts.length+' 段';
       segments.replaceChildren();cuts.forEach((c,index)=>{
-        const box=el('div',undefined,'segment');box.style.setProperty('--hue',String(195+index%4*18));box.append(el('b',`片段 ${String(index+1).padStart(2,'0')}`),el('small',cutClock(c.end-c.start),'cut-duration'));const theme=el('input');theme.type='text';theme.className='topic';theme.value=c.topic;theme.setAttribute('aria-label',`片段 ${index+1} 主题`);theme.oninput=()=>{c.topic=theme.value;const band=axis.querySelector(`.cut-band[data-index="${index}"]`);if(band)band.textContent=`${String(index+1).padStart(2,'0')} · ${c.topic}`;};box.append(theme);if(c.end-c.start>CHUNK){box.style.borderColor='#dc6475';box.append(el('p','超过 1:59:50，请继续拆分后再应用。','notice'));}
+        const box=el('div',undefined,'segment');box.style.setProperty('--hue',String(195+index%4*18));box.append(el('b',`片段 ${String(index+1).padStart(2,'0')}`),el('small',cutClock(c.end-c.start),'cut-duration'));const theme=el('input');theme.type='text';theme.className='topic';theme.value=c.topic;theme.setAttribute('aria-label',`片段 ${index+1} 主题`);theme.oninput=()=>{c.topic=theme.value;saveDraft();const band=axis.querySelector(`.cut-band[data-index="${index}"]`);if(band)band.textContent=`${String(index+1).padStart(2,'0')} · ${c.topic}`;};box.append(theme);if(c.end-c.start>CHUNK){box.style.borderColor='#dc6475';box.append(el('p','超过 1:59:50，请继续拆分后再应用。','notice'));}
         const publish=el('input'),publishLabel=el('label');
         publish.type='checkbox';publish.className='publish-cut';publish.checked=c.publish!==false;
         publish.setAttribute('aria-label','发布片段 '+(index+1));
@@ -2998,20 +3066,33 @@
     const actions=el('div',undefined,'row');const close=()=>{if(busy){reportAt(cancel,'正在读取或应用，请稍后关闭。');return;}closed=true;clearFrames();disposeZoom();layer.remove();timingLayer=null;cancelTiming=null;};cancelTiming=()=>{closed=true;clearFrames();disposeZoom();layer.remove();timingLayer=null;cancelTiming=null;};
     const count=el('strong'),appendReplay=el('input'),replayLabel=el('label');
     const defaults=snapshot.clips.filter(c=>c.liveKey===liveKey&&!c.manual&&!c.blocked);
-    appendReplay.type='checkbox';appendReplay.disabled=!defaults.length;appendReplay.checked=!!defaults.length&&original.some(c=>c.manual)&&defaults.some(c=>selectedKeys.includes(c.key));appendReplay.onchange=()=>drawCuts(false);
+    appendReplay.type='checkbox';appendReplay.disabled=!defaults.length;appendReplay.checked=!!defaults.length&&original.some(c=>c.manual)&&defaults.some(c=>selectedKeys.includes(c.key));appendReplay.onchange=()=>{saveDraft();drawCuts(false);};
     appendReplay.className='append-replay';
     replayLabel.append(appendReplay,document.createTextNode(' 追加投稿默认分段回放（本场可投 '+defaults.length+' 段）'));
     const prefixChoice=el('input'),prefixLabel=el('label');
     prefixChoice.type='checkbox';prefixChoice.className='highlight-prefix';
     prefixChoice.checked=original.some(c=>c.manual&&c.highlightPrefix);
     prefixLabel.append(prefixChoice,document.createTextNode(' 手动切片标题加【直播切片】前缀'));
+    prefixChoice.onchange=saveDraft;
+    if(draft?.cuts?.length){
+      try{
+        const ranges=merge(source.map(c=>[c.start,c.end]));
+        validateCuts(session,draft.cuts.map(c=>({...c,topic:'草稿'})),true);
+        assert(draft.cuts.every(c=>typeof c.topic==='string'&&ranges.some(([a,b])=>a<=c.start&&c.end<=b)),'范围不符');
+        scope=source;
+        cuts=draft.cuts;
+        prefixChoice.checked=draft.prefix;
+        appendReplay.checked=!appendReplay.disabled&&draft.append;
+        draftStatus.textContent='已恢复本场切片草稿 · 请核对时间和标题';
+      }catch{draftStatus.textContent='草稿与当前录像范围不符，未恢复。继续编辑将覆盖草稿。';}
+    }
     actions.append(count);
     const publishOptions=el('div',undefined,'publish-options');
     publishOptions.append(prefixLabel,replayLabel);
     const cancel=button('取消调整',close,actionSlot(actions));button('重置本次调整',()=>{cuts=original.map(c=>({start:c.start,end:c.end,topic:c.topic}));drawCuts();},actions);
     actions.append(publishOptions);
-    const apply=button('应用分段并重新确认投稿',async()=>{if(busy||closed)return;busy=true;apply.disabled=true;try{const result=await engine.planHighlights(snapshot.token,original.map(c=>c.key),liveKey,structuredClone(cuts),appendReplay.checked,prefixChoice.checked);if(closed)return;busy=false;close();onApplied(result);}catch(e){reportAt(apply,e.message);}finally{busy=false;apply.disabled=false;}},actionSlot(publishOptions));apply.className='primary';
-    actions.classList.add('sticky-actions');dialog.append(heading,intro,timeline,el('h4','片段详情'),segments,el('h4','弹幕素材'),controls,notice,calibration,keywordLine,filter,singleCut,list,pager,actions);dialog.oncancel=e=>{e.preventDefault();close();};shadow.append(style,dialog);document.body.append(layer);drawCuts();drawDanmaku();dialog.showModal();
+    const apply=button('应用分段并重新确认投稿',async()=>{if(busy||closed)return;busy=true;apply.disabled=true;saveDraft();try{const result=await engine.planHighlights(snapshot.token,scope.map(c=>c.key),liveKey,structuredClone(cuts),appendReplay.checked,prefixChoice.checked);if(closed)return;busy=false;close();onApplied(result);}catch(e){reportAt(apply,e.message);}finally{busy=false;apply.disabled=false;}},actionSlot(publishOptions));apply.className='primary';
+    actions.classList.add('sticky-actions');dialog.append(heading,draftStatus,intro,timeline,el('h4','片段详情'),segments,el('h4','弹幕素材'),controls,notice,calibration,keywordLine,filter,singleCut,list,pager,actions);dialog.oncancel=e=>{e.preventDefault();close();};shadow.append(style,dialog);document.body.append(layer);drawCuts();drawDanmaku();dialog.showModal();initialized=true;
   }
   async function review(preservedDrafts={}){
     if(reviewLayer?.isConnected||active||invalid||!plan||!chosen.size)return;
@@ -3028,7 +3109,7 @@
     const snapshot=plan,clips=[...chosen].map(k=>plan.clips.find(c=>c.key===k)).sort((a,b)=>Number(!!b?.manual)-Number(!!a?.manual)||(a?.start||0)-(b?.start||0)),keys=clips.map(c=>c?.key);
     if(clips.some(c=>!c||c.blocked)){message('所选片段已被拦下，请重新扫描。',true);return;}
     let closed=false,running=false,started=false,stopRequested=false,session;try{session=engine.beginReview(snapshot.token,keys);}catch(error){message(error.message,true);return;}const entries=[],dialog=el('dialog'),body=el('div',undefined,'review'),disposeZoom=installFrameZoom(dialog);
-    body.append(el('h3',`确认投稿 ${clips.length} 段`),el('p',`使用当前账号 ${snapshot.uid} 向B站投稿。可逐段修改标题、补充主题，请核对标题、时间和封面；将按窗口顺序逐段发布，失败先跳过，成功后视频可能公开可见。`),el('p','默认使用自动标题，可保留日期、序号并补充本段主题。封面时间自动保存；临时图片在确认后先上传为稳定地址，再投稿。随机取帧不会投稿，标题首尾空格会去除。','note'));
+    body.append(el('h3',`确认投稿 ${clips.length} 段`),el('p',`使用当前账号 ${snapshot.uid} 向B站投稿。可逐段修改标题、补充主题，请核对标题、时间和封面；将按窗口顺序逐段发布，失败先跳过，成功后视频可能公开可见。`),el('p','手改标题自动保存 14 天，恢复后请核对日期和序号。封面时间自动保存；临时图片在确认后先上传为稳定地址，再投稿。随机取帧不会投稿，标题首尾空格会去除。','note'));
     const tools=el('div',undefined,'cover-tools'),progress=el('span','','cover-progress');button('全部使用默认封面',()=>{for(const entry of entries)useDefault(entry);},tools);tools.append(progress);body.append(tools);
     const timingButtons=[];for(const liveKey of new Set(clips.map(c=>c.liveKey))){const b=button('弹幕与切片 · '+(snapshot.sessions.find(s=>s.liveKey===liveKey)?.topic||liveKey),()=>{if(started||running)return;timingEditor(snapshot,liveKey,keys,result=>{const drafts=Object.fromEntries(entries.filter(e=>result.plan.clips.some(c=>c.key===e.clip.key&&c.topic===e.clip.topic&&c.highlightPrefix===e.clip.highlightPrefix)).map(e=>[e.clip.key,e.titleInput.value]));close();plan=result.plan;for(const c of clips.filter(c=>c.liveKey===liveKey))chosen.delete(c.key);for(const key of result.keys)chosen.add(key);render();review(drafts);});},tools);timingButtons.push(b);}
     const transportLine=el('div',undefined,'cover-tools'),transportLabel=el('label','请求方式'),transportSelect=el('select');
@@ -3137,8 +3218,14 @@
         list.append(el('h4',kind+' · '+clips.filter(c=>!!c.manual===!!clip.manual).length+' 段'));
       }
       const item=el('div',undefined,'cover-row'),imageBox=el('div'),info=el('div',undefined,'cover-info'),titleLine=el('div',undefined,'review-title-line'),label=el('label','标题'),titleCount=el('span','','review-title-count'),titleInput=el('input'),titleError=el('div','','review-title-error');
-      titleInput.type='text';titleInput.className='title-input';titleInput.id='bcr-review-title-'+entries.length;titleInput.value=preservedDrafts[clip.key]??clip.title;titleInput.placeholder='补充本段主题';titleInput.setAttribute('aria-label','片段标题 '+clip.title);titleInput.setAttribute('aria-describedby',titleInput.id+'-error');label.htmlFor=titleInput.id;titleError.id=titleInput.id+'-error';titleError.setAttribute('role','alert');
-      titleLine.append(label,titleCount);const restore=button('恢复自动标题',()=>{titleInput.value=clip.automaticTitle||clip.title;update();},titleLine,'restore-title');titleInput.oninput=update;titleInput.onblur=()=>{titleInput.value=titleInput.value.trim();update();};
+      titleInput.type='text';titleInput.className='title-input';titleInput.id='bcr-review-title-'+entries.length;titleInput.value=preservedDrafts[clip.key]??readDraft(snapshot.uid,clip.liveKey)?.titles?.[clip.key]??clip.title;titleInput.placeholder='补充本段主题';titleInput.setAttribute('aria-label','片段标题 '+clip.title);titleInput.setAttribute('aria-describedby',titleInput.id+'-error');label.htmlFor=titleInput.id;titleError.id=titleInput.id+'-error';titleError.setAttribute('role','alert');
+      titleLine.append(label,titleCount);const restore=button('恢复自动标题',()=>{titleInput.value=clip.automaticTitle||clip.title;saveTitle();},titleLine,'restore-title');
+      function saveTitle(){
+        try{cutDrafts.title(snapshot.uid,clip,titleInput.value===(clip.automaticTitle||clip.title)?null:titleInput.value);}
+        catch{queueMessage.textContent='标题草稿保存失败，请先复制标题再刷新';}
+        update();
+      }
+      titleInput.oninput=saveTitle;titleInput.onblur=()=>{titleInput.value=titleInput.value.trim();saveTitle();};
       info.append(titleLine,titleInput,titleError,el('small',`${stamp(clip.start)} → ${stamp(clip.end)} · ${duration(clip.end-clip.start)}`));
       const buttons=el('div',undefined,'cover-actions'),status=el('div','等待随机读取关键帧','cover-message');
       const entry={clip:{...clip},previewRecoveryAttempted:false,saveVersion:0,savePending:false,saveError:false,queueState:'pending',restore,imageBox,status,titleInput,titleError,titleCount,choice:{source:'default',url:clip.defaultCover||clip.cover,ts:null},pending:false,needsChoice:true,imageLoaded:false,imageVersion:0,generation:0,manual:false,lastTimestamp:undefined};
