@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.15.2
+// @version      0.15.3
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -1765,6 +1765,7 @@
   }
   // Only a dedicated, direct child of the replay center can accept playback commands.
   function enableNativeAudio(video){
+    if(video.defaultMuted)video.defaultMuted=false;
     if(video.volume===0)video.volume=0.5;
     video.muted=false;
   }
@@ -1793,16 +1794,23 @@
     document.addEventListener('keydown',event=>{
       if(!event.target.closest?.('.section-selector-player-wrapper .container,.el-popper'))event.stopImmediatePropagation();
     },true);
-    let video,seq=0,ready=false;
+    let video,seq=0,ready=false,blocked=false;
+    function audioState(){
+      if(blocked)return 'blocked';
+      if(video.muted||video.volume===0)return 'muted';
+      if(video.webkitAudioDecodedByteCount>0)return 'decoded';
+      if(video.webkitAudioDecodedByteCount===0&&video.webkitVideoDecodedByteCount>0)return 'pending';
+      return 'unknown';
+    }
     function state(){
-      if(seq&&!video.seeking)send('state',{seq,time:video.currentTime,paused:video.paused,ended:video.ended});
+      if(seq&&!video.seeking)send('state',{seq,time:video.currentTime,paused:video.paused,ended:video.ended,audio:audioState(),volume:Math.round(video.volume*100)});
     }
     const poll=setInterval(()=>{
       const v=document.querySelector('.section-selector-player-wrapper .flex-box>.container .player-wrapper video:not(.framer)');
       if(!v||!Number.isFinite(v.duration)||v.duration<=0||v.readyState<1||!document.querySelector('.container .control-bar-publish'))return;
       clearInterval(poll);video=v;video.pause();
-      enableNativeAudio(video);
-      for(const type of ['timeupdate','play','pause','seeked','ended'])video.addEventListener(type,state);
+      video.addEventListener('play',()=>{blocked=false;});
+      for(const type of ['timeupdate','play','pause','seeked','ended','volumechange'])video.addEventListener(type,state);
       video.addEventListener('error',()=>send('error'));
       // Let the official initial highlight seek finish before setting the requested anchor.
       setTimeout(()=>{ready=true;send('ready',{duration:video.duration});},400);
@@ -1812,10 +1820,22 @@
       const m=e.data;
       if(!ready||e.origin!==CENTER_ORIGIN||e.source!==window.parent||m?.id!==id||m.type!=='seek'||
         !Number.isSafeInteger(m.seq)||m.seq<=seq||!Number.isFinite(m.time)||m.time<0||m.time>=video.duration)return;
-      seq=m.seq;
+      const first=seq===0;
+      seq=m.seq;blocked=false;
       try{
         video.currentTime=m.time;
-        video.play().catch(()=>{if(seq===m.seq)state();});
+        // The native editor may restore its own mute state during the initial seek.
+        if(first){
+          enableNativeAudio(video);
+          video.addEventListener('playing',()=>{
+            if(seq===m.seq&&!navigator.userActivation?.hasBeenActive)enableNativeAudio(video);
+          },{once:true});
+        }
+        video.play().catch(error=>{
+          if(seq!==m.seq)return;
+          blocked=error.name==='NotAllowedError';
+          state();
+        });
       }catch{send('error');}
     });
   }
@@ -2685,7 +2705,11 @@
           clearTimeout(run.timer);run.target=null;
           frame.style.visibility='visible';frame.inert=false;
           if(current!==null)positionVideo(current);
-          playState.textContent=m.ended?'播放结束':m.paused?'已暂停':'原生播放中';
+          const audio=m.audio==='muted'?' · 已静音，请使用轻剪辑音量控件':
+            m.audio==='pending'?' · 暂未检测到音频解码':
+            m.audio==='decoded'&&Number.isInteger(m.volume)?' · 音频已解码 · 音量 '+m.volume+'%':'';
+          playState.textContent=m.ended?'播放结束':m.audio==='blocked'?'浏览器限制有声播放，请点击轻剪辑播放键':
+            (m.paused?'已暂停':'原生播放中')+audio;
         };
         window.addEventListener('message',run.receive);
         run.timer=setTimeout(fallback,15000);

@@ -184,9 +184,9 @@ test('cut drafts survive reload, isolate accounts and prune only confirmed clips
 
 test('native player starts audible without overriding an existing positive volume',()=>{
  for(const volume of [0,0.2,1]){
-   const video={volume,muted:true};
+   const video={volume,muted:true,defaultMuted:true};
    C.enableNativeAudio(video);
    assert.equal(video.muted,false);
-   assert.equal(video.volume,volume||0.5);
+   assert.equal(video.defaultMuted,false);assert.equal(video.volume,volume||0.5);
  }
 });
