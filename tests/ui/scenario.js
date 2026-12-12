@@ -70,6 +70,15 @@
     check(savedTagEdits('123').some(([term])=>term===tagKey(originalTag))&&savedTagEdits('777').length===0,'confirmed edits persist per account after closing the editor');
     check(!savedTagEdits('123').flatMap(([,words])=>words).some(word=>word==='只有一个'||word==='不会保留'),'cancelled and invalid edits leave no dictionary entries');
     // A new cloud publication cannot carry tags; approved tags survive until avid is ready.
+    const testChoices=account=>tagChooser(el('div'),{uid:account,label:'合成测试',title:()=> '星空漫游'},()=>{});
+    const firstChoices=testChoices('123');
+    firstChoices.box.querySelector('.tag-toggle').click();
+    const laterChoices=testChoices('123');
+    check(!laterChoices.values().includes('星空漫游')&&laterChoices.box.querySelector('.tag-toggle').getAttribute('aria-pressed')==='false','manual deselection remains visible and unchecked in a later video');
+    check(testChoices('777').values().includes('星空漫游'),'selection memory is account specific');
+    laterChoices.box.querySelector('.tag-toggle').click();laterChoices.discard();
+    check(testChoices('123').values().includes('星空漫游'),'reselecting restores future defaults and bulk discard stays local');
+    GM_setValue('tag-selection-v1-123-'+tagKey(originalTag),false);
     GM_setValue('tag-dictionary-v1-123-合成探险',['合成探险']);
     location.hash='#/my-room/live-record';const mediaStart=1792760000,mediaKey='900000000000009000';
     const mediaMade=makeClips({live_key:mediaKey,start_time:mediaStart,end_time:mediaStart+300,live_info:{title:originalTag+'｜合成 · 探险',cover:'https://i0.hdslb.com/bfs/live/default-synthetic.jpg'}},{list:[{start_time:mediaStart,end_time:mediaStart+300}]});
@@ -84,6 +93,8 @@
     check(splitLabels[0].textContent==='未选甲'&&originalLabel.textContent===originalTag&&originalLabel.getAttribute('aria-pressed')==='false','learned split and original combined tag share a frame with the original deselected');
     originalLabel.click();check(splitLabels.every(b=>b.getAttribute('aria-pressed')==='true')&&originalLabel.getAttribute('aria-pressed')==='true','original and dictionary labels can be selected together');
     splitLabels.forEach(b=>b.click());check(originalLabel.getAttribute('aria-pressed')==='true'&&splitLabels.every(b=>b.getAttribute('aria-pressed')==='false'),'split frame can keep only the original combined tag');
+    const nextVideo=tagChooser(el('div'),{uid:'123',label:'下一段',title:()=>originalTag},()=>{});
+    check(nextVideo.values().includes(originalTag)&&splitLabels.every(b=>!nextVideo.values().includes(b.textContent)),'new videos remember manual choices on both sides of dictionary comparisons');
     originalLabel.click();splitLabels.forEach(b=>b.click());
     const mergeFrame=[...draftBox.querySelectorAll('.tag-comparison')].find(f=>f.querySelector('h4').textContent==='词典合并');
     const merged=toggles(mergeFrame,'dictionary')[0],pieces=toggles(mergeFrame,'default');

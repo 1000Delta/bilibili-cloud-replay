@@ -65,6 +65,13 @@ test('each dictionary split or merge has its own selectable default counterpart'
  assert.deepEqual(inferred.filter(t=>t.side==='default').map(t=>t.value),['星河远航']);
 });
 
+test('remembered preferences reserve slots and deselected tags do not consume them',()=>{
+ const existing=Array.from({length:9},(_,i)=>'已有'+i);
+ const tags=C.suggestVideoTags({existing,title:'探索【首领】',preference:key=>({'探索':false,'直播切片':true})[key]});
+ assert.deepEqual(tags.filter(t=>t.selected!==false).map(t=>t.value),['直播切片']);
+ assert(tags.some(t=>t.value==='探索'&&t.selected===false));
+});
+
 test('dictionary reuses normalized outputs independently and handles cyclic renames',()=>{
  const dictionary=[['旧作',['Café']],['甲方',['乙方']],['乙方',['甲方']]];
  const tags=C.suggestVideoTags({title:'CAFE\u0301 甲方',dictionary});

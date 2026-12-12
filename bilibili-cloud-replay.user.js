@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手（默认只读）
 // @namespace    local.bilibili.cloud-replay
-// @version      0.10.0
+// @version      0.10.1
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -891,7 +891,7 @@
     };
   }
   // Suggestions are local and deterministic. Dates and episode counters are not tags.
-  function suggestVideoTags({title='',topic='',existing=[],dictionary=[]}={}){
+  function suggestVideoTags({title='',topic='',existing=[],dictionary=[],preference=()=>null}={}){
     const seen=new Set(uniqueTags(existing).map(tagKey)),out=[],budget=Math.max(0,10-seen.size);
     const candidates=[],offer=(value,reason)=>candidates.push({value,reason});
     const clean=value=>String(value).replace(/\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b.*$/u,'').replace(/[【（\[(].*?[】）\])]/gu,' ').replace(/\s+\d{2,3}\s*$/u,'').trim();
@@ -938,11 +938,9 @@
       const learned=candidate.reason==='词典',value=learned?candidate.value:candidate.value.replace(/[,，\r\n\u0000-\u001f]/g,' ').replace(/\s+/g,' ').trim();
       const key=tagKey(value);
       if(!value||value.length>20||(!learned&&(value.length<2||/^\d+$/.test(value)||suppress.has(key)))||occupied.has(key))continue;
-      if(!candidate.group&&(seen.has(key)||selected.size>=budget))continue;
+      if(!candidate.group&&seen.has(key))continue;
       if(candidate.group&&out.some(r=>r.group===candidate.group&&tagKey(r.value)===key))continue;
-      const checked=selected.has(key)||selected.size<budget;
-      if(checked)selected.add(key);
-      out.push({...candidate,value,...(candidate.group?{selected:checked}:{})});seen.add(key);
+      out.push({...candidate,value});seen.add(key);
     }
     for(const [group,{defaults,kind}] of groups){
       for(const value of uniqueTags(defaults)){
@@ -950,7 +948,21 @@
         if(value.length<=20&&!occupied.has(key))out.push({value,reason:'默认分词标签',group,kind,side:'default',selected:false});
       }
     }
-    return out;
+    // Reserve slots for explicit choices before applying automatic defaults.
+    const choices=new Map();
+    for(const row of out){
+      const key=tagKey(row.value);
+      if(!choices.has(key))choices.set(key,preference(key));
+      if(choices.get(key)===true&&selected.size<budget)selected.add(key);
+    }
+    return out.filter(row=>{
+      const key=tagKey(row.value),choice=choices.get(key);
+      if(choice===false){row.selected=false;return true;}
+      if(row.side==='default'&&choice!==true)return true;
+      if(selected.size<budget)selected.add(key);
+      if(row.group||choice===true)row.selected=selected.has(key);
+      return row.group||choice===true||selected.has(key);
+    });
   }
   function approvedVideoTags(values){
     assert(Array.isArray(values)&&values.every(v=>typeof v==='string'&&v.trim()&&v.trim().length<=20&&!/[,\r\n\u0000-\u001f]/.test(v)),'请选择有效标签（每项1–20字符，不含英文逗号或换行）');
@@ -1604,8 +1616,9 @@
     return edits;
   }
   function tagChooser(parent,source,onChange){
+    const selectionPrefix='tag-selection-v1-'+source.uid+'-';
     const box=el('div',undefined,'tag-suggestions'),heading=el('strong','自动生成的标签'),hint=el('small',' 点击标签保留或丢弃；右侧画笔可修改、拆分。'),list=el('div',undefined,'tag-list'),notice=el('p','','tag-notice'),style=el('style');let rows=[],disabled=false,editing=null,mode='rename',nextId=0;
-    hint.textContent='画笔确认的编辑会保存到当前账号的词典。框内两种结果均可点选，也可以同时保留。';
+    hint.textContent='词典记住画笔编辑和单个标签的选中状态。框内两侧可同时保留，全部保留或丢弃只影响本次草稿。';
     style.textContent=TAG_CSS+'.tag-comparison{flex:1 1 100%;min-width:0;border:1px solid #b7cfe3;border-radius:10px;background:#fff;padding:10px 12px}.tag-comparison h4{font-size:13px;margin:0 0 8px;color:#345973}.tag-variant{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.tag-variant+.tag-variant{margin-top:8px;padding-top:8px;border-top:1px dashed #cbd8e3}.tag-variant small{color:#536a7d}.tag-source{font-size:10px;padding-left:5px}';
     notice.setAttribute('role','status');box.append(style,heading,hint,list,notice);box.setAttribute('aria-label','标签建议 · '+source.label);
     const editor=el('dialog',undefined,'tag-editor'),editorTitle=el('h3','编辑标签'),options=el('div',undefined,'tag-edit-options'),label=el('label'),input=el('textarea'),help=el('p','','tag-edit-hint'),error=el('p','','tag-edit-error'),actions=el('div',undefined,'tag-edit-actions');
@@ -1657,7 +1670,16 @@
           container=sides[row.side];
         }
         const chip=el('span',undefined,'tag-chip'),toggle=button(row.value,()=>{
-          if(disabled)return;try{selectedValues(rows.map(r=>r===row?{...r,selected:!r.selected}:r));row.selected=!row.selected;chip.dataset.selected=String(row.selected);toggle.setAttribute('aria-pressed',String(row.selected));notice.textContent='';onChange();}catch(e){notice.textContent=e.message;}
+          if(disabled)return;
+          try{
+            const selected=!row.selected;
+            selectedValues(rows.map(r=>r===row?{...r,selected}:r));
+            GM_setValue(selectionPrefix+tagKey(row.value),selected);
+            row.selected=selected;
+            chip.dataset.selected=String(selected);
+            toggle.setAttribute('aria-pressed',String(selected));
+            notice.textContent='';onChange();
+          }catch(e){notice.textContent=e.message;}
         },chip,'tag-toggle'),edit=button('',()=>openEditor(row),chip,'tag-edit');
         chip.dataset.tagId=String(row.id);chip.dataset.tone=String(index%5);chip.dataset.selected=String(row.selected);chip.title=row.reason;
         if(row.reason==='词典'&&!row.group)toggle.append(el('span','词典','tag-source'));
@@ -1667,7 +1689,8 @@
       }if(!rows.length)list.append(el('small','没有新的标签建议。'));
     }
     const generate=()=>suggestVideoTags({title:source.title(),topic:source.topic||'',existing:source.existing?.()||[],
-      dictionary:savedTagEdits(source.uid)}).map(r=>({...r,id:++nextId,selected:r.selected??true}));
+      dictionary:savedTagEdits(source.uid),preference:key=>GM_getValue(selectionPrefix+key,null)
+    }).map(r=>({...r,id:++nextId,selected:r.selected??true}));
     const regenerate=()=>{closeEditor(false);rows=generate();paint();onChange();};
     const retain=()=>{try{selectedValues(rows.map(r=>({...r,selected:true})));rows.forEach(r=>r.selected=true);paint();onChange();}catch(e){notice.textContent=e.message;}};
     const discard=()=>{rows.forEach(r=>r.selected=false);paint();onChange();};
