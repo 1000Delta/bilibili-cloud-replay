@@ -1,6 +1,6 @@
 # B站云端回放分段助手
 
-用于B站直播中心的 Tampermonkey / Violentmonkey 用户脚本。当前版本 **0.10.1**。
+用于B站直播中心的 Tampermonkey / Violentmonkey 用户脚本。当前版本 **0.10.2**。
 
 ## v0.10.1 标签选择记忆
 
