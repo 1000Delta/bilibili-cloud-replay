@@ -30,6 +30,49 @@ test('local tag suggestions exclude dates and counters, retain topic suffixes an
  assert.throws(()=>C.approvedVideoTags(['a,b']));assert.throws(()=>C.approvedVideoTags(Array(11).fill(0).map((_,i)=>'标签'+i)));
 });
 
+test('dictionary recognizes longest terms in continuous text and reuses subsequent rename and split edits',()=>{
+ const dictionary=[['星河',['短词']],['星河行动',['深空行动']],['深空行动',['战术','太空']],['太空',['太空','宇航']]];
+ const tags=C.suggestVideoTags({title:'夜间星河行动挑战',dictionary});
+ assert.deepEqual(tags.filter(t=>t.reason==='词典').map(t=>t.value),['战术','太空','宇航']);
+ assert(!tags.some(t=>t.value==='短词'));
+ assert(tags.some(t=>t.value==='星河行动'&&t.side==='default'&&!t.selected));
+ assert(tags.some(t=>t.value==='夜间')&&tags.some(t=>t.value==='挑战'));
+ assert.equal(C.suggestVideoTags({title:'夜间星河行动挑战'})[0].value,'夜间星河行动挑战');
+});
+
+test('dictionary matches words in revised titles and respects existing tags, boundaries and remaining slots',()=>{
+ const options={title:'新战术 2026-01-01 02 RPG挑战【单】',topic:'独立主题',dictionary:[['新战术',['战术模式']],['rpg',['角色扮演']],['单',['单']],['tag',['无关词']]]};
+ const tags=C.suggestVideoTags(options);
+ assert.deepEqual(new Set(tags.filter(t=>t.reason==='词典').map(t=>t.value)),new Set(['战术模式','角色扮演','单']));
+ const limited=C.suggestVideoTags({...options,existing:['角色扮演',...Array.from({length:8},(_,i)=>'已有'+i)]});
+ assert.equal(limited.filter(t=>t.selected!==false).length,1);assert.equal(limited[0].reason,'词典');assert.notEqual(limited[0].value,'角色扮演');
+ const plain={title:'Vintage Studio 2026-01-01 01 初次挑战'};
+ assert.deepEqual(C.suggestVideoTags({...plain,dictionary:options.dictionary}),C.suggestVideoTags(plain));
+});
+
+test('each dictionary split or merge has its own selectable default counterpart',()=>{
+ const dictionary=[['星河行动',['星河','行动']],['合成探险',['合成探险']]];
+ const tags=C.suggestVideoTags({title:'星河行动｜合成 · 探险',dictionary});
+ const group=(kind,side)=>tags.filter(t=>t.kind===kind&&t.side===side);
+ assert.deepEqual(group('词典拆分','dictionary').map(t=>t.value),['星河','行动']);
+ assert.deepEqual(group('词典拆分','default').map(t=>t.value),['星河行动']);
+ assert.deepEqual(group('词典合并','dictionary').map(t=>t.value),['合成探险']);
+ assert.deepEqual(group('词典合并','default').map(t=>t.value),['合成','探险']);
+ assert(tags.filter(t=>t.side==='default').every(t=>t.selected===false));
+ assert(tags.filter(t=>t.side==='dictionary').every(t=>t.selected));
+ const inferred=C.suggestVideoTags({title:'星河远航',dictionary:[['旧名称',['星河']],['远航',['远航']]]});
+ assert.deepEqual(inferred.filter(t=>t.side==='dictionary').map(t=>t.value),['星河','远航']);
+ assert.deepEqual(inferred.filter(t=>t.side==='default').map(t=>t.value),['星河远航']);
+});
+
+test('dictionary reuses normalized outputs independently and handles cyclic renames',()=>{
+ const dictionary=[['旧作',['Café']],['甲方',['乙方']],['乙方',['甲方']]];
+ const tags=C.suggestVideoTags({title:'CAFE\u0301 甲方',dictionary});
+ assert(tags.some(t=>t.value==='Café'&&t.reason==='词典'));
+ assert(tags.some(t=>t.reason==='词典'&&['甲方','乙方'].includes(t.value)));
+ assert(!C.suggestVideoTags({title:'Café',existing:['CAFE\u0301'],dictionary}).some(t=>t.reason==='词典'));
+});
+
 test('sprite preview selects the correct tile and avoids the previous frame',()=>{
  const data={img_x_len:2,img_y_len:2,img_x_size:160,img_y_size:90,image:['https://i0.hdslb.com/a.jpg','https://i0.hdslb.com/b.jpg'],index:[0,10,20,30,40,50]};
  const frame=C.videoShotFrame(data,()=>.9);assert.equal(frame.index,5);assert.equal(frame.ts,50);assert.equal(frame.url,data.image[1]);assert.deepEqual(frame.rect,{x:160,y:0,width:160,height:90});assert.notEqual(C.videoShotFrame(data,()=>.9,5).index,5);

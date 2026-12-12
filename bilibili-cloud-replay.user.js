@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手（默认只读）
 // @namespace    local.bilibili.cloud-replay
-// @version      0.9.1
+// @version      0.10.0
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -9,6 +9,7 @@
 // @grant        unsafeWindow
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
+// @grant        GM_listValues
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
 // @connect      api.live.bilibili.com
@@ -829,11 +830,70 @@
   function uniqueTags(values) {
     const seen=new Set();return values.map(v=>String(v).trim()).filter(v=>{const key=v.normalize('NFC');if(!v||seen.has(key))return false;seen.add(key);return true;});
   }
+  const tagKey=value=>value.normalize('NFC').toLowerCase();
+  function dictionaryTokenizer(edits){
+    const rules=new Map(),buckets=new Map();
+    for(const [original,labels] of edits){
+      for(const label of labels)if(!rules.has(tagKey(label)))rules.set(tagKey(label),[label]);
+      rules.set(tagKey(original),labels);
+    }
+    for(const term of rules.keys()){
+      const initial=term[0];
+      if(!buckets.has(initial))buckets.set(initial,[]);
+      buckets.get(initial).push(term);
+    }
+    const separator=/[\s|｜·:：,，、;；]/u;
+    // Match learned compounds both as a single token and across default word separators.
+    const patterns=new Map();
+    for(const [initial,terms] of buckets){
+      const patternsHere=terms.map(term=>{
+        const letters=Array.from(term).filter(c=>!separator.test(c));
+        const escape=c=>c.replace(/[.*+?^$()|[\]{}\\]/g,'\\$&');
+        return {term,size:letters.length,pattern:new RegExp(letters.map(escape).join('[\\s|｜·:：,，、;；]*'),'iuy')};
+      }).filter(p=>p.size&& !separator.test(initial)).sort((a,b)=>b.size-a.size||b.term.length-a.term.length);
+      patterns.set(initial,patternsHere);
+    }
+    // A previously learned output can itself be renamed or split later.
+    function expand(term){
+      const stack=[term],expanded=new Set(),result=new Set();
+      while(stack.length){
+        const key=stack.pop();
+        if(typeof key!=='string'){result.add(key.label);continue;}
+        if(expanded.has(key))continue;
+        expanded.add(key);
+        for(const label of [...rules.get(key)].reverse()){
+          const next=tagKey(label);
+          stack.push(next===key||!rules.has(next)?{label}:next);
+        }
+      }
+      return result.size?result:rules.get(term);
+    }
+    const wordChar=c=>!!c&&/[a-z0-9_]/i.test(c);
+    return text=>{
+      const input=text.normalize('NFC'),parts=[];
+      let gap=0,index=0;
+      while(index<input.length){
+        let match,term;
+        for(const entry of patterns.get(input[index].toLowerCase())||[]){
+          entry.pattern.lastIndex=index;
+          const found=entry.pattern.exec(input);
+          if(!found||wordChar(input[index])&&wordChar(input[index-1])||
+             wordChar(found[0].at(-1))&&wordChar(input[index+found[0].length]))continue;
+          match=found[0];term=entry.term;break;
+        }
+        if(!match){index++;continue;}
+        if(index>gap)parts.push({value:input.slice(gap,index)});
+        parts.push({value:match,labels:[...expand(term)]});
+        index+=match.length;gap=index;
+      }
+      if(gap<input.length)parts.push({value:input.slice(gap)});
+      return parts;
+    };
+  }
   // Suggestions are local and deterministic. Dates and episode counters are not tags.
-  function suggestVideoTags({title='',topic='',existing=[]}={}){
-    const seen=new Set(uniqueTags(existing).map(v=>v.normalize('NFC').toLocaleLowerCase())),out=[],budget=Math.max(0,10-seen.size);
-    const offer=(value,reason)=>{value=String(value).replace(/[,，\r\n\u0000-\u001f]/g,' ').replace(/\s+/g,' ').trim();const key=value.normalize('NFC').toLocaleLowerCase();
-      if(value.length<2||value.length>20||/^\d+$/.test(value)||seen.has(key)||out.length>=budget)return;out.push({value,reason});seen.add(key);};
+  function suggestVideoTags({title='',topic='',existing=[],dictionary=[]}={}){
+    const seen=new Set(uniqueTags(existing).map(tagKey)),out=[],budget=Math.max(0,10-seen.size);
+    const candidates=[],offer=(value,reason)=>candidates.push({value,reason});
     const clean=value=>String(value).replace(/\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b.*$/u,'').replace(/[【（\[(].*?[】）\])]/gu,' ').replace(/\s+\d{2,3}\s*$/u,'').trim();
     const base=clean(topic)||clean(title);offer(base,'直播主题 / 标题');
     for(const part of base.split(/\s*[|｜·:：]\s*|\s+(?:PC|PS[345]|XBOX|NS|困难难度|最高难度|实况|直播回放)\b/iu))offer(part,'主题关键词');
@@ -841,7 +901,56 @@
     const suffix=/\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\s+\d{1,3}\s+(.+)$/u.exec(title)?.[1];
     if(suffix)for(const part of suffix.split(/[|｜·，,：:]/u))offer(clean(part),'本段主题');
     for(const tag of String(title).matchAll(/[#＃]([^#＃\s,，]{2,20})/gu))offer(tag[1],'标题话题');
-    offer('直播回放','视频类型');offer('直播切片','视频类型');return out;
+    offer('直播回放','视频类型');offer('直播切片','视频类型');
+    const known=[],ordinary=[],groups=new Map();
+    function addGroup(original,defaults,labels){
+      const group=tagKey(original),different=defaults.map(tagKey).join('\n')!==labels.map(tagKey).join('\n');
+      if(!different){for(const value of labels)known.push({value,reason:'词典'});return;}
+      if(groups.has(group))return;
+      const kind=defaults.length>labels.length?'词典合并':defaults.length<labels.length?'词典拆分':'词典改写';
+      groups.set(group,{defaults,labels,kind});
+      for(const value of labels)known.push({value,reason:'词典',group,kind,side:'dictionary'});
+    }
+    const splitWords=value=>value.split(/[\s|｜·:：,，、;；]+/u).filter(Boolean);
+    if(dictionary.length){
+      const tokenize=dictionaryTokenizer(dictionary);
+      if(topic&&clean(title)!==base)candidates.push({value:clean(title),reason:'编辑后的标题',matchesOnly:true});
+      for(const candidate of candidates){
+        const parts=tokenize(candidate.value);
+        if(!parts.some(p=>p.labels)){if(!candidate.matchesOnly)ordinary.push(candidate);continue;}
+        // With no default boundary around a hit, the original one-piece tag is the alternative.
+        const hits=parts.filter(p=>p.labels);
+        const onlyKnownWords=hits.every(hit=>hit.labels.length===1&&tagKey(hit.labels[0])===tagKey(hit.value));
+        if(parts.length>1&&onlyKnownWords&&splitWords(candidate.value).length===1&&candidate.value.length<=20){
+          const labels=parts.flatMap(p=>p.labels||[p.value]).filter(Boolean);
+          addGroup(candidate.value,[candidate.value],labels);
+          continue;
+        }
+        for(const part of parts){
+          if(part.labels)addGroup(part.value,part.labels.length>1?[part.value]:splitWords(part.value),part.labels);
+          else if(!candidate.matchesOnly)for(const value of splitWords(part.value))ordinary.push({value,reason:candidate.reason});
+        }
+      }
+    }else ordinary.push(...candidates);
+    const occupied=new Set(seen),selected=new Set();
+    const suppress=new Set([...groups.values()].flatMap(g=>g.defaults.map(tagKey)));
+    for(const candidate of [...known,...ordinary]){
+      const learned=candidate.reason==='词典',value=learned?candidate.value:candidate.value.replace(/[,，\r\n\u0000-\u001f]/g,' ').replace(/\s+/g,' ').trim();
+      const key=tagKey(value);
+      if(!value||value.length>20||(!learned&&(value.length<2||/^\d+$/.test(value)||suppress.has(key)))||occupied.has(key))continue;
+      if(!candidate.group&&(seen.has(key)||selected.size>=budget))continue;
+      if(candidate.group&&out.some(r=>r.group===candidate.group&&tagKey(r.value)===key))continue;
+      const checked=selected.has(key)||selected.size<budget;
+      if(checked)selected.add(key);
+      out.push({...candidate,value,...(candidate.group?{selected:checked}:{})});seen.add(key);
+    }
+    for(const [group,{defaults,kind}] of groups){
+      for(const value of uniqueTags(defaults)){
+        const key=tagKey(value);
+        if(value.length<=20&&!occupied.has(key))out.push({value,reason:'默认分词标签',group,kind,side:'default',selected:false});
+      }
+    }
+    return out;
   }
   function approvedVideoTags(values){
     assert(Array.isArray(values)&&values.every(v=>typeof v==='string'&&v.trim()&&v.trim().length<=20&&!/[,\r\n\u0000-\u001f]/.test(v)),'请选择有效标签（每项1–20字符，不含英文逗号或换行）');
@@ -1484,12 +1593,31 @@
       }tbody.append(row);
     }parent.append(section);
   }
+  function savedTagEdits(uid){
+    const prefix='tag-dictionary-v1-'+uid+'-',edits=[];
+    for(const key of GM_listValues()){
+      if(!key.startsWith(prefix))continue;
+      const original=key.slice(prefix.length),labels=GM_getValue(key,[]);
+      if(!original||!Array.isArray(labels)||!labels.length)continue;
+      try{edits.push([original,approvedVideoTags(labels)]);}catch{/* Skip a malformed entry independently. */}
+    }
+    return edits;
+  }
   function tagChooser(parent,source,onChange){
     const box=el('div',undefined,'tag-suggestions'),heading=el('strong','自动生成的标签'),hint=el('small',' 点击标签保留或丢弃；右侧画笔可修改、拆分。'),list=el('div',undefined,'tag-list'),notice=el('p','','tag-notice'),style=el('style');let rows=[],disabled=false,editing=null,mode='rename',nextId=0;
-    style.textContent=TAG_CSS;notice.setAttribute('role','status');box.append(style,heading,hint,list,notice);box.setAttribute('aria-label','标签建议 · '+source.label);
+    hint.textContent='画笔确认的编辑会保存到当前账号的词典。框内两种结果均可点选，也可以同时保留。';
+    style.textContent=TAG_CSS+'.tag-comparison{flex:1 1 100%;min-width:0;border:1px solid #b7cfe3;border-radius:10px;background:#fff;padding:10px 12px}.tag-comparison h4{font-size:13px;margin:0 0 8px;color:#345973}.tag-variant{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.tag-variant+.tag-variant{margin-top:8px;padding-top:8px;border-top:1px dashed #cbd8e3}.tag-variant small{color:#536a7d}.tag-source{font-size:10px;padding-left:5px}';
+    notice.setAttribute('role','status');box.append(style,heading,hint,list,notice);box.setAttribute('aria-label','标签建议 · '+source.label);
     const editor=el('dialog',undefined,'tag-editor'),editorTitle=el('h3','编辑标签'),options=el('div',undefined,'tag-edit-options'),label=el('label'),input=el('textarea'),help=el('p','','tag-edit-hint'),error=el('p','','tag-edit-error'),actions=el('div',undefined,'tag-edit-actions');
     editor.setAttribute('aria-label','编辑标签 · '+source.label);error.setAttribute('role','alert');label.append(el('span','标签文字'),input);editor.append(editorTitle,options,label,help,error,actions);box.append(editor);
-    const selectedValues=data=>approvedVideoTags(data.filter(r=>r.selected).map(r=>r.value));
+    const selectedValues=data=>{
+      const byKey=new Map();
+      for(const row of data)if(row.selected&&!byKey.has(tagKey(row.value)))byKey.set(tagKey(row.value),row.value);
+      const tags=approvedVideoTags([...byKey.values()]);
+      const existing=(source.existing?.()||[]).map(v=>v.trim()).filter(Boolean);
+      assert(!tags.length||new Set([...existing,...tags].map(tagKey)).size<=10,'已有标签和选中标签合计最多10个');
+      return tags;
+    };
     const closeEditor=(focus=true)=>{const id=editing?.id;editing=null;if(editor.open)editor.close();if(focus)list.querySelector(`[data-tag-id="${id}"] .tag-edit`)?.focus();};
     const chooseMode=value=>{mode=value;rename.setAttribute('aria-pressed',String(mode==='rename'));split.setAttribute('aria-pressed',String(mode==='split'));input.rows=mode==='split'?3:1;input.setAttribute('aria-label',mode==='split'?'拆分后的标签':'修改标签名称');help.textContent=mode==='split'?'每行一个标签，也可用中英文逗号、顿号或分号分隔；标签内的空格会保留。':'输入新的标签名称，最多20个字符。';error.textContent='';save.textContent=mode==='split'?'确认拆分':'保存修改';};
     const rename=button('修改',()=>chooseMode('rename'),options),split=button('拆分',()=>chooseMode('split'),options);
@@ -1499,29 +1627,53 @@
       try{
         const values=approvedVideoTags(mode==='split'?input.value.split(/[\r\n,，、;；]+/u).map(v=>v.trim()).filter(Boolean):[input.value]);
         assert(mode!=='split'||values.length>=2,'拆分后至少需要两个不同的标签');
-        const proposed=rows.flatMap(r=>r.id===editing.id?values.map(value=>({...r,id:++nextId,value})):r),merged=[],seen=new Map();
-        for(const row of proposed){const key=row.value.normalize('NFC'),old=seen.get(key);if(old)old.selected||=row.selected;else{const fresh={...row};seen.set(key,fresh);merged.push(fresh);}}
-        selectedValues(merged);rows=merged;closeEditor(false);paint();onChange();list.querySelector('.tag-toggle')?.focus();
+        const proposed=rows.flatMap(r=>r.id===editing.id?values.map(value=>({...r,id:++nextId,value,reason:'手动编辑'})):r),merged=[],seen=new Map();
+        for(const row of proposed){const key=JSON.stringify([row.group,row.side,tagKey(row.value)]),old=seen.get(key);if(old)old.selected||=row.selected;else{const fresh={...row};seen.set(key,fresh);merged.push(fresh);}}
+        selectedValues(merged);
+        GM_setValue('tag-dictionary-v1-'+source.uid+'-'+tagKey(editing.value),values);
+        rows=merged;closeEditor(false);paint();onChange();list.querySelector('.tag-toggle')?.focus();
       }catch(e){error.textContent=e.message;}
     },actions);save.className='tag-save';
     input.oninput=()=>error.textContent='';input.onkeydown=e=>{if(e.key==='Enter'&&(mode==='rename'||e.ctrlKey||e.metaKey)){e.preventDefault();save.click();}};
     editor.oncancel=e=>{e.preventDefault();e.stopPropagation();closeEditor();};
     function openEditor(row){if(disabled)return;editing=row;input.value=row.value;editorTitle.textContent='编辑标签：'+row.value;chooseMode('rename');editor.showModal();input.focus();input.select();}
     function paint(){
-      list.replaceChildren();notice.textContent='';for(const [index,row]of rows.entries()){
+      list.replaceChildren();notice.textContent='';const groups=new Map();
+      for(const [index,row]of rows.entries()){
+        let container=list;
+        if(row.group){
+          let sides=groups.get(row.group);
+          if(!sides){
+            const frame=el('section',undefined,'tag-comparison');
+            frame.setAttribute('aria-label',row.kind+' · '+row.group);frame.append(el('h4',row.kind));
+            sides={};groups.set(row.group,sides);
+            for(const [side,label] of [['dictionary','词典标签'],['default','默认分词标签']]){
+              const line=el('div',undefined,'tag-variant');line.dataset.side=side;line.append(el('small',label));
+              if(!rows.some(r=>r.group===row.group&&r.side===side))line.append(el('small','已包含在现有标签中'));
+              frame.append(line);sides[side]=line;
+            }
+            list.append(frame);
+          }
+          container=sides[row.side];
+        }
         const chip=el('span',undefined,'tag-chip'),toggle=button(row.value,()=>{
           if(disabled)return;try{selectedValues(rows.map(r=>r===row?{...r,selected:!r.selected}:r));row.selected=!row.selected;chip.dataset.selected=String(row.selected);toggle.setAttribute('aria-pressed',String(row.selected));notice.textContent='';onChange();}catch(e){notice.textContent=e.message;}
         },chip,'tag-toggle'),edit=button('',()=>openEditor(row),chip,'tag-edit');
         chip.dataset.tagId=String(row.id);chip.dataset.tone=String(index%5);chip.dataset.selected=String(row.selected);chip.title=row.reason;
-        toggle.setAttribute('aria-label','保留标签 '+row.value+' · '+source.label);toggle.setAttribute('aria-pressed',String(row.selected));toggle.disabled=edit.disabled=disabled;
+        if(row.reason==='词典'&&!row.group)toggle.append(el('span','词典','tag-source'));
+        toggle.setAttribute('aria-label','保留标签 '+row.value+(row.reason==='词典'?'（来自词典）':'')+' · '+source.label);toggle.setAttribute('aria-pressed',String(row.selected));toggle.disabled=edit.disabled=disabled;
         edit.title='修改或拆分标签';edit.setAttribute('aria-label','编辑标签 '+row.value+' · '+source.label);edit.setAttribute('aria-haspopup','dialog');
-        const icon=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS(icon.namespaceURI,'path');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true');path.setAttribute('d','m16 3 5 5-12 12-6 1 1-6ZM14 5l5 5');path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');path.setAttribute('stroke-width','1.8');path.setAttribute('stroke-linejoin','round');icon.append(path);edit.append(icon);list.append(chip);
+        const icon=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS(icon.namespaceURI,'path');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true');path.setAttribute('d','m16 3 5 5-12 12-6 1 1-6ZM14 5l5 5');path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');path.setAttribute('stroke-width','1.8');path.setAttribute('stroke-linejoin','round');icon.append(path);edit.append(icon);container.append(chip);
       }if(!rows.length)list.append(el('small','没有新的标签建议。'));
     }
-    const regenerate=()=>{closeEditor(false);rows=suggestVideoTags({title:source.title(),topic:source.topic||'',existing:source.existing?.()||[]}).map((r,i)=>({...r,id:++nextId,tone:i%5,selected:true}));paint();onChange();},retain=()=>{try{approvedVideoTags(rows.map(r=>r.value));rows.forEach(r=>r.selected=true);paint();onChange();}catch(e){notice.textContent=e.message;}},discard=()=>{rows.forEach(r=>r.selected=false);paint();onChange();};
+    const generate=()=>suggestVideoTags({title:source.title(),topic:source.topic||'',existing:source.existing?.()||[],
+      dictionary:savedTagEdits(source.uid)}).map(r=>({...r,id:++nextId,selected:r.selected??true}));
+    const regenerate=()=>{closeEditor(false);rows=generate();paint();onChange();};
+    const retain=()=>{try{selectedValues(rows.map(r=>({...r,selected:true})));rows.forEach(r=>r.selected=true);paint();onChange();}catch(e){notice.textContent=e.message;}};
+    const discard=()=>{rows.forEach(r=>r.selected=false);paint();onChange();};
     button('重新生成标签',regenerate,box);button('全部保留',retain,box);button('全部丢弃',discard,box);parent.append(box);
-    rows=suggestVideoTags({title:source.title(),topic:source.topic||'',existing:source.existing?.()||[]}).map((r,i)=>({...r,id:++nextId,tone:i%5,selected:true}));paint();
-    return {values:()=>selectedValues(rows),disable:value=>{disabled=value;if(value)closeEditor(false);for(const n of box.querySelectorAll('button,input,textarea'))n.disabled=value;},regenerate,retain,discard,box};
+    rows=generate();paint();
+    return {values:()=>selectedValues(rows),disable:value=>{disabled=value;if(value)closeEditor(false);for(const n of box.querySelectorAll('button,input,textarea,select'))n.disabled=value;},regenerate,retain,discard,box};
   }
   let editLayer=null;
   function openManuscriptEditor(infos){
@@ -1567,7 +1719,7 @@
         result.setAttribute('role','status');
         button('识别标题括号标签',()=>{candidates.replaceChildren();const values=bracketTags(title.value);if(!values.length)candidates.append(el('span','没有有效的括号候选'));for(const value of values){const label=el('label'),checked=el('input'),text=el('input');checked.type='checkbox';checked.setAttribute('aria-label','选择标签 '+value);text.type='text';text.value=value;text.setAttribute('aria-label','候选标签 '+value);label.append(checked,text);candidates.append(label);}if(values.length)button('追加已勾选候选到草稿',()=>{const selected=[...candidates.querySelectorAll('label')].filter(n=>n.querySelector('[type=checkbox]').checked).map(n=>n.querySelector('[type=text]').value);tags.value=uniqueTags([...tags.value.split(','),...selected]).join(',');invalidate();},candidates);},box);
         const entry={aid:item.aid,title,tags,desc,candidates,result,coverChoice:null,coverReady:true};
-        entry.tagsUI=tagChooser(box,{label:'av'+item.aid,title:()=>title.value,existing:()=>tags.value.split(',')},invalidate);
+        entry.tagsUI=tagChooser(box,{uid:session.uid,label:'av'+item.aid,title:()=>title.value,existing:()=>tags.value.split(',')},invalidate);
         const coverBox=el('div'),image=el('img'),coverNote=el('p','当前封面；随机预览不会上传。','hint');image.className='edit-cover';image.alt='封面预览 · av'+item.aid;image.referrerPolicy='no-referrer';image.src=coverURL(item.data.archive.cover);coverBox.append(image,coverNote);
         button('随机更新封面',()=>work(async()=>{
           invalidate();const choice=await manuscriptEditor.randomCover(session,item.aid,entry.coverChoice);issuedChoices.add(choice.id);
@@ -2036,7 +2188,7 @@
       info.append(titleLine,titleInput,titleError,el('small',`${stamp(clip.start)} → ${stamp(clip.end)} · ${duration(clip.end-clip.start)}`));
       const buttons=el('div',undefined,'cover-actions'),status=el('div','等待随机读取关键帧','cover-message');
       const entry={clip:{...clip},previewRecoveryAttempted:false,saveVersion:0,savePending:false,saveError:false,queueState:'pending',restore,imageBox,status,titleInput,titleError,titleCount,choice:{source:'default',url:clip.defaultCover||clip.cover,ts:null},pending:false,needsChoice:true,imageLoaded:false,imageVersion:0,generation:0,manual:false,lastTimestamp:undefined};
-      entry.random=button('随机一帧',()=>randomize(entry,true),buttons);entry.refresh=button('按原时间取图',()=>randomize(entry,true,entry.choice.ts),buttons);entry.defaultButton=button('默认封面',()=>useDefault(entry),buttons);entry.retry=button('发布此段',()=>execute(entry.queueState==='unknown'?[]:[entry],entry.queueState==='unknown'),buttons,'retry-publish');entry.retry.hidden=true;entry.edit=button('继续编辑稿件',()=>{const t=ledger.tasks[clip.key];if(!t?.avid)return;close();openManuscriptEditor([{avid:t.avid,title:t.clip.title,state:LABEL[t.state]}]);},buttons);entry.edit.hidden=true;entry.result=el('div','待确认发布','queue-result');entry.tagResult=el('div','','note');info.append(buttons,status,entry.result,entry.tagResult);entry.tagsUI=tagChooser(info,{label:clip.title,title:()=>titleInput.value,topic:clip.topic||''},()=>update());item.append(imageBox,info);list.append(item);entries.push(entry);showImage(entry);
+      entry.random=button('随机一帧',()=>randomize(entry,true),buttons);entry.refresh=button('按原时间取图',()=>randomize(entry,true,entry.choice.ts),buttons);entry.defaultButton=button('默认封面',()=>useDefault(entry),buttons);entry.retry=button('发布此段',()=>execute(entry.queueState==='unknown'?[]:[entry],entry.queueState==='unknown'),buttons,'retry-publish');entry.retry.hidden=true;entry.edit=button('继续编辑稿件',()=>{const t=ledger.tasks[clip.key];if(!t?.avid)return;close();openManuscriptEditor([{avid:t.avid,title:t.clip.title,state:LABEL[t.state]}]);},buttons);entry.edit.hidden=true;entry.result=el('div','待确认发布','queue-result');entry.tagResult=el('div','','note');info.append(buttons,status,entry.result,entry.tagResult);entry.tagsUI=tagChooser(info,{uid:snapshot.uid,label:clip.title,title:()=>titleInput.value,topic:clip.topic||''},()=>update());item.append(imageBox,info);list.append(item);entries.push(entry);showImage(entry);
     }
     body.append(el('p','已选标签会随任务保存。取得稿件ID后补写；如仍在处理，请刷新投稿状态，再点“补写已确认标签”。此操作不会重新投稿视频。','note'));
     dialog.append(body);dialog.oncancel=event=>{event.preventDefault();close();};reviewLayer=el('div');reviewLayer.id='bcr-review';const modalRoot=reviewLayer.attachShadow({mode:'open'}),tagStyle=el('style');tagStyle.textContent='.tag-suggestions{background:#edf5fa;border-radius:6px;padding:8px;margin-top:8px}.tag-suggestions label{display:inline-flex;gap:4px;margin:4px 10px 4px 0}.tag-suggestions input[type=checkbox]{width:auto;margin:0}.tag-suggestions small{display:block}.tag-suggestions button{font-size:11px;padding:4px 6px}';modalRoot.append(root.querySelector('style').cloneNode(true),tagStyle,dialog);document.body.append(reviewLayer);dialog.showModal();
