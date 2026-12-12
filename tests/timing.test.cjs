@@ -141,3 +141,21 @@ test('playback cancellation prevents subsequent fragment downloads',async()=>{
  },controller.signal);
  await stream.next();controller.abort();assert((await stream.next()).done);assert.equal(calls.length,2);
 });
+
+test('native player converts between recording seconds and wall clock across gaps',()=>{
+ const ranges=[[102,112],[115,122]];
+ assert.equal(C.nativeTime(ranges,102),0);
+ assert.equal(C.nativeTime(ranges,111),9);
+ assert.equal(C.nativeTime(ranges,112),null);
+ assert.equal(C.nativeTime(ranges,115),10);
+ assert.equal(C.nativeTime(ranges,10,true),115);
+ assert.equal(C.nativeTime(ranges,16.5,true),121.5);
+ assert.equal(C.nativeTime(ranges,17,true),null);
+});
+test('native embed URL contains only the session, time bounds and local handshake ID',()=>{
+ const u=new URL(C.nativeURL({liveKey:'123',start:100,end:140,cover:'private',topic:'private'},'demo'));
+ assert.equal(u.origin,'https://live.bilibili.com');
+ assert.equal(u.pathname,'/web-cut/quick-publish.html');
+ assert.deepEqual([...u.searchParams.keys()],['live_key','start_time','end_time']);
+ assert.equal(u.hash,'#bcr-preview=demo');assert(!u.href.includes('private'));
+});

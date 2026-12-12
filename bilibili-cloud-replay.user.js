@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.14.2
+// @version      0.15.0
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -17,7 +17,7 @@
 // @connect      member.bilibili.com
 // @connect      *.hdslb.com
 // @connect      *.bilivideo.com
-// @noframes
+// @match        https://live.bilibili.com/web-cut/quick-publish.html*
 // ==/UserScript==
 /* No remote dependencies. Scanning never uploads images or publishes videos.
  * Credentials are read from the current browser session only when required.
@@ -1747,8 +1747,78 @@
       }return changed;}
     };
   }
-  const core={replayPlayback,replayPlaylist,replayPreview,replayMediaURL,keywordCuts,suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
+  const LIVE_ORIGIN='https://live.bilibili.com',CENTER_ORIGIN='https://link.bilibili.com';
+  const QUICK_PATH='/web-cut/quick-publish.html';
+  function nativeTime(ranges,value,reverse=false){
+    let offset=0;
+    for(const [a,b] of ranges){
+      if(reverse?value>=offset&&value<offset+b-a:value>=a&&value<b)
+        return reverse?a+(value-offset):offset+(value-a);
+      offset+=b-a;
+    }
+    return null;
+  }
+  function nativeURL(session,id){
+    assert(/^\d+$/.test(session.liveKey)&&Number.isSafeInteger(session.start)&&Number.isSafeInteger(session.end)&&session.end>session.start,'场次无效');
+    const url=new URL(QUICK_PATH,LIVE_ORIGIN);
+    url.search=new URLSearchParams({live_key:session.liveKey,start_time:session.start,end_time:session.end});
+    url.hash='bcr-preview='+id;
+    return url.href;
+  }
+  // Only a dedicated, direct child of the replay center can accept playback commands.
+  function nativeChild(){
+    const id=location.hash.match(/^#bcr-preview=([a-f0-9-]{36})$/)?.[1];
+    if(!id||window.parent===window||window.parent!==window.top||location.pathname!==QUICK_PATH)return;
+    const send=(type,details={})=>window.parent.postMessage({id,type,...details},CENTER_ORIGIN);
+    const css=document.createElement('style');
+    css.textContent=`
+      html,body{margin:0!important;min-width:0!important;overflow:hidden!important;background:#101822!important}
+      body *{visibility:hidden!important}
+      body .section-selector-player-wrapper .flex-box>.container,
+      body .section-selector-player-wrapper .flex-box>.container *,
+      body .el-popper,body .el-popper *{visibility:visible!important}
+      body .section-selector-player-wrapper .flex-box>.container{
+        position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;
+        min-width:0!important;min-height:0!important;margin:0!important;padding:0!important;z-index:1000!important}
+      body .section-selector-player-wrapper .container .player-wrapper{
+        position:absolute!important;inset:0 0 48px!important;width:100%!important;height:calc(100% - 48px)!important}
+      body .player-wrapper video:not(.framer){width:100%!important;height:100%!important;object-fit:contain!important}
+      body .section-selector-player-wrapper .container .control-bar-publish{width:100%!important}
+      body .player-wrapper video.framer{visibility:hidden!important}
+    `;
+    document.head.append(css);
+    // Keep keyboard focus out of the surrounding editor and its shortcuts.
+    document.addEventListener('keydown',event=>{
+      if(!event.target.closest?.('.section-selector-player-wrapper .container,.el-popper'))event.stopImmediatePropagation();
+    },true);
+    let video,seq=0,ready=false;
+    function state(){
+      if(seq&&!video.seeking)send('state',{seq,time:video.currentTime,paused:video.paused,ended:video.ended});
+    }
+    const poll=setInterval(()=>{
+      const v=document.querySelector('.section-selector-player-wrapper .flex-box>.container .player-wrapper video:not(.framer)');
+      if(!v||!Number.isFinite(v.duration)||v.duration<=0||v.readyState<1||!document.querySelector('.container .control-bar-publish'))return;
+      clearInterval(poll);video=v;video.muted=true;video.pause();
+      for(const type of ['timeupdate','play','pause','seeked','ended'])video.addEventListener(type,state);
+      video.addEventListener('error',()=>send('error'));
+      // Let the official initial highlight seek finish before setting the requested anchor.
+      setTimeout(()=>{ready=true;send('ready',{duration:video.duration});},400);
+    },120);
+    setTimeout(()=>clearInterval(poll),15000);
+    window.addEventListener('message',e=>{
+      const m=e.data;
+      if(!ready||e.origin!==CENTER_ORIGIN||e.source!==window.parent||m?.id!==id||m.type!=='seek'||
+        !Number.isSafeInteger(m.seq)||m.seq<=seq||!Number.isFinite(m.time)||m.time<0||m.time>=video.duration)return;
+      seq=m.seq;
+      try{
+        video.currentTime=m.time;
+        video.play().catch(()=>{if(seq===m.seq)state();});
+      }catch{send('error');}
+    });
+  }
+  const core={nativeTime,nativeURL,replayPlayback,replayPlaylist,replayPreview,replayMediaURL,keywordCuts,suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
   if(typeof module==='object'&&module.exports) {module.exports=core;return;}
+  if(location.origin===LIVE_ORIGIN){nativeChild();return;}
   if(window.top!==window.self) return;
   const env={
     cropImage:cropCoverImage,
@@ -2480,12 +2550,89 @@
     button('从锚点重播',()=>startPlayback(anchorTime),playTools);
     const sound=button('开启声音',()=>{screen.muted=!screen.muted;sound.textContent=screen.muted?'开启声音':'静音';},playTools);
     button('关闭播放',()=>stopPlayback(),playTools);playTools.append(playState);
+    const mode=el('select');mode.setAttribute('aria-label','回放播放器');
+    for(const [value,label] of [['native','B站轻剪辑（试用）'],['local','兼容播放器']]){
+      const option=el('option',label);option.value=value;mode.append(option);
+    }
+    mode.value=GM_getValue('replay-player-v1','native')==='local'?'local':'native';
+    timelineHeader.append(mode);
+    let nativeRun=null;
+    const full=button('全屏',async()=>{
+      try{if(shadow.fullscreenElement===player)await document.exitFullscreen();else await player.requestFullscreen();}
+      catch{reportAt(full,'当前浏览器不支持全屏');}
+    },playTools);
+    player.onfullscreenchange=()=>{full.textContent=shadow.fullscreenElement===player?'退出全屏':'全屏';};
+    style.textContent+=`
+      .replay-player iframe{width:100%;height:clamp(240px,46vh,540px);display:block;border:0;background:#101822}
+      .replay-player [hidden]{display:none!important}
+      .replay-player:fullscreen{display:flex;flex-direction:column}
+      .replay-player:fullscreen :is(iframe,video){flex:1;min-height:0}
+    `;
+    mode.onchange=()=>{
+      GM_setValue('replay-player-v1',mode.value);
+      if(!player.hidden)void startPlayback(anchorTime);
+    };
+    function disposeNative(){
+      if(!nativeRun)return;
+      clearTimeout(nativeRun.timer);window.removeEventListener('message',nativeRun.receive);
+      nativeRun.frame.remove();nativeRun=null;
+      screen.hidden=togglePlay.hidden=sound.hidden=false;
+    }
+    function startNative(at){
+      if(!nativeRun){
+        stopPlayback();
+        const frame=el('iframe'),id=crypto.randomUUID();
+        frame.title='B站原生轻剪辑播放器';frame.allow='autoplay; fullscreen';
+        frame.referrerPolicy='origin';frame.style.visibility='hidden';frame.inert=true;
+        const run={frame,id,seq:0,ready:false};nativeRun=run;
+        const fallback=()=>{
+          if(nativeRun!==run)return;
+          mode.value='local';void startPlayback(anchorTime);
+          hover.textContent='原生播放器未能加载或定位，已切换到兼容播放器。可在上方重新选择。';
+        };
+        run.seek=()=>{
+          const time=nativeTime(session.ranges,anchorTime);
+          if(time===null||time>=run.duration)return fallback();
+          clearTimeout(run.timer);run.timer=setTimeout(fallback,10000);
+          run.target=time;
+          frame.contentWindow.postMessage({id,type:'seek',seq:++run.seq,time},LIVE_ORIGIN);
+        };
+        run.receive=e=>{
+          const m=e.data;
+          if(nativeRun!==run||e.source!==frame.contentWindow||e.origin!==LIVE_ORIGIN||m?.id!==id)return;
+          if(m.type==='error')return fallback();
+          if(m.type==='ready'&&!run.ready){
+            const total=session.ranges.reduce((sum,[a,b])=>sum+b-a,0);
+            if(!Number.isFinite(m.duration)||Math.abs(m.duration-total)>5)return fallback();
+            run.ready=true;run.duration=m.duration;run.seek();return;
+          }
+          if(!run.ready||m.type!=='state'||m.seq!==run.seq||!Number.isFinite(m.time))return;
+          if(run.target!==null&&Math.abs(m.time-run.target)>1.5)return;
+          const current=nativeTime(session.ranges,m.time,true);
+          if(current===null&&!m.ended)return;
+          clearTimeout(run.timer);run.target=null;
+          frame.style.visibility='visible';frame.inert=false;
+          if(current!==null)positionVideo(current);
+          playState.textContent=m.ended?'播放结束':m.paused?'已暂停':'原生播放中';
+        };
+        window.addEventListener('message',run.receive);
+        run.timer=setTimeout(fallback,15000);
+        screen.hidden=togglePlay.hidden=sound.hidden=true;
+        frame.src=nativeURL(session,id);player.prepend(frame);
+      }
+      anchorTime=at;hideFrame();positionVideo(at);player.hidden=false;
+      playState.textContent=nativeRun.ready?'正在定位…':'正在加载B站轻剪辑…';
+      player.scrollIntoView({block:'nearest',inline:'nearest'});
+      if(nativeRun.ready)nativeRun.seek();
+    }
     function releaseVideo(){
       screen.onplay=screen.onpause=screen.onended=screen.onerror=screen.ontimeupdate=screen.onloadeddata=screen.onseeked=null;
       screen.pause();
       if(screen.hasAttribute('src')){const url=screen.src;screen.removeAttribute('src');screen.load();URL.revokeObjectURL(url);}
     }
     function stopPlayback(message=''){
+      if(!message&&shadow.fullscreenElement===player)void document.exitFullscreen().catch(()=>{});
+      disposeNative();
       const prev=playback;playback=null;
       if(prev){clearTimeout(prev.timer);prev.controller.abort();void prev.iterator?.return().catch(()=>{});}
       releaseVideo();playLine.hidden=player.hidden=!message;
@@ -2499,7 +2646,13 @@
       screen.play().catch(()=>{if(playback===run){togglePlay.textContent='继续播放';playState.textContent='请点击继续播放';}});
     }
     async function startPlayback(at){
-      stopPlayback();hideFrame();anchorTime=at;positionVideo(at);
+      if(mode.value==='native'){
+        try{
+          assert(engine.snapshot===snapshot&&engine.scannedAccount()===snapshot.uid,'计划已改变');
+          return startNative(at);
+        }catch{disposeNative();mode.value='local';}
+      }
+      stopPlayback('正在定位录像…');hideFrame();anchorTime=at;positionVideo(at);
       player.hidden=false;playState.textContent='正在定位录像…';
       player.scrollIntoView({block:'nearest',inline:'nearest'});
       const run={controller:new AbortController()};playback=run;

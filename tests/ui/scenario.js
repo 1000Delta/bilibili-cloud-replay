@@ -267,6 +267,9 @@
     check(preview.textContent.includes('关键帧（近似）')&&streamReads===1,'unavailable stream falls back visibly without repeated stream requests');
     timeline.dispatchEvent(new PointerEvent('pointerleave'));check(preview.hidden,'leaving axis hides preview');
     const clickSecond=f=>Math.round((Math.floor(timelineRect.left+timelineRect.width*f)-timelineRect.left)/timelineRect.width*(longEnd-start));
+    const playerMode=input('回放播放器');
+    check(playerMode.value==='native'&&!t().querySelector('iframe'),'native mode is lazy by default');
+    playerMode.value='local';playerMode.dispatchEvent(new Event('change'));
     const oldCount=t().querySelectorAll('.segment').length;
     tb('手动切分').click();pointer(.2,'click');
     check(t().querySelectorAll('.segment').length===oldCount+1,'timeline click inserts one manual boundary');

@@ -160,6 +160,7 @@
     "paused cursor loads the correct timestamp",
     "unavailable stream falls back visibly without repeated stream requests",
     "leaving axis hides preview",
+    "native mode is lazy by default",
     "timeline click inserts one manual boundary",
     "manual split does not start playback",
     "normal click opens muted playback under the timeline at its anchor",
