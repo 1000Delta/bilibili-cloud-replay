@@ -254,6 +254,7 @@
     tb('重置本次调整').click();check(t().querySelectorAll('.segment').length===1,'reset returns to full range');
     GM_setValue('cut-drafts-v1-123','{}');
     tb('取消调整').click();chosen.clear();
+    streamReads=0; // Count reads for the new timeline independently of review cover extraction.
     const longEnd=start+CHUNK*2+600,longSession={...session,end:longEnd,ranges:[[start,longEnd]]},longMade=makeClips({live_key:liveKey,start_time:start,end_time:longEnd,live_info:{title:'满长片段',cover:'https://i0.hdslb.com/bfs/live/mock.jpg'}},{list:[{start_time:start,end_time:longEnd}]});
     engine.snapshot={uid:'123',created:env.now(),token:'full-length',clips:longMade.clips,sessions:[longSession],published:[]};timingEditor(engine.snapshot,liveKey,longMade.clips.map(c=>c.key),()=>{});
     handle=t().querySelector('.boundary[data-index="0"][data-field="end"]');rect=t().querySelector('.cut-axis').getBoundingClientRect();handle.dispatchEvent(new PointerEvent('pointerdown',{pointerId:80,button:0}));handle.dispatchEvent(new PointerEvent('pointermove',{pointerId:80,clientX:rect.left+(CHUNK+60)/(longEnd-start)*rect.width}));handle.dispatchEvent(new PointerEvent('pointerup',{pointerId:80}));

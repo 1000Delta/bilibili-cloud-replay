@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.15.4
+// @version      0.15.5
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -680,7 +680,7 @@
         const rest=snapshot.clips.filter(c=>!c.manual||c.liveKey!==liveKey);
         await this.write(snapshot.uid,ledger);
         assert(this.snapshot===snapshot&&this.scannedAccount()===snapshot.uid,'计划或账号已改变');
-        this.coverOptions.clear();this.reviewSession=null;
+        this.coverOptions.clear();if(this.reviewSession)this.endReview(this.reviewSession);
         this.snapshot={...snapshot,clips:[...rest,...clips],token:crypto.randomUUID()};
         return {plan:this.snapshot,keys:[...clips,...replay].map(c=>c.key)};
       });
@@ -697,7 +697,7 @@
         const rows=this.dedupRows(snapshot.uid,ledger);assignDailyNumbers(clips,ledger,rows);
         for(const c of clips){assert(!ledger.tasks[c.key]?.attempts,'此时间段已有投稿尝试记录，需先核实');assert(!remoteConflict(c,rows,ledger.tasks[c.key]||{}),'调整后的范围与已有投稿冲突');}
         assert(this.scannedAccount()===snapshot.uid&&this.snapshot===snapshot,'计划或账号已改变');await this.write(snapshot.uid,ledger);
-        this.coverOptions.clear();this.reviewSession=null;
+        this.coverOptions.clear();if(this.reviewSession)this.endReview(this.reviewSession);
         this.snapshot={...snapshot,clips:[...remaining,...clips].sort((a,b)=>a.start-b.start),token:JSON.stringify([snapshot.token,clips.map(c=>[c.key,c.title]),this.env.now()])};return {plan:this.snapshot,keys:clips.map(c=>c.key)};
       });
     }
@@ -725,9 +725,31 @@
       const plan=this.snapshot;
       assert(plan&&plan.token===token,'计划已改变，请重新确认');
       assert(plan.publicationsComplete!==false,'请先完整核对投稿并重新确认标题');
-      this.reviewSession={plan,keys:new Set(keys)};return this.reviewSession;
+      this.reviewSession={plan,keys:new Set(keys),frames:new Map()};return this.reviewSession;
     }
-    endReview(session) {if(this.reviewSession===session)this.reviewSession=null;}
+    endReview(session) {
+      if(this.reviewSession!==session)return;
+      for(const frame of session.frames.values())URL.revokeObjectURL(frame.url);
+      this.reviewSession=null;
+    }
+    async firstCover(key,preview){
+      const review=this.reviewSession,c=review?.plan.clips.find(x=>x.key===key);
+      assert(c?.manual&&review.keys.has(key)&&review.plan===this.snapshot,'请先确认手动切片');
+      const file=await preview.at(c.start);
+      assert(file,'未能解码切片首帧，请重试或切换请求方式');
+      const blob=await normalizeImage(file);
+      assert(this.reviewSession===review&&review.plan===this.snapshot&&this.scannedAccount()===review.plan.uid,'账号或计划已改变');
+      const previous=review.frames.get(key);
+      if(previous)URL.revokeObjectURL(previous.url);
+      const url=URL.createObjectURL(blob);
+      review.frames.set(key,{url,blob,id:crypto.randomUUID()});
+      return {source:'first',url,ts:c.start};
+    }
+    checkedFirst(c,choice){
+      const frame=this.reviewSession?.frames.get(c.key);
+      assert(c.manual&&this.reviewCurrent(this.snapshot,c.key)&&frame&&choice.url===frame.url&&choice.ts===c.start,'首帧未经本次确认，请重新取帧');
+      return frame;
+    }
     reviewCurrent(plan,key) {return this.reviewSession?.plan===plan&&this.reviewSession.keys.has(key);}
     async replaySources(plan,session){
       assert(this.snapshot===plan&&this.scannedAccount()===plan.uid,'计划或账号已改变');
@@ -766,13 +788,16 @@
       const plan=this.snapshot;assert(plan,'请先扫描');assert(this.scannedAccount()===plan.uid,'账号已改变，停止读取封面选择');
       const ledger=await this.load(plan.uid),out={};
       for(const key of keys){const c=plan.clips.find(c=>c.key===key),task=ledger.tasks[key],previous=task?.approvedCover,d=ledger.coverDrafts?.[key]||(previous&&task.clip?{...previous,liveKey:task.clip.liveKey,start:task.clip.start,end:task.clip.end}:null);
-        if(c&&d&&d.liveKey===c.liveKey&&d.start===c.start&&d.end===c.end&&(['default'].includes(d.source)||d.source==='random'&&Number.isInteger(d.ts)&&d.ts>=c.start&&d.ts<c.end))out[key]={source:d.source,ts:d.ts};
+        if(c?.manual&&d?.source==='random'&&!d.explicit&&!previous)continue;
+        if(c&&d&&d.liveKey===c.liveKey&&d.start===c.start&&d.end===c.end&&(d.source==='default'||c.manual&&d.source==='first'&&d.ts===c.start||d.source==='random'&&Number.isInteger(d.ts)&&d.ts>=c.start&&d.ts<c.end))out[key]={source:d.source,ts:d.ts};
       }return out;
     }
     saveCoverChoice(key,choice) {
       const plan=this.snapshot,c=plan?.clips.find(c=>c.key===key);assert(c,'当前片段不存在');
       const draft={source:choice.source,ts:choice.ts??null,liveKey:c.liveKey,start:c.start,end:c.end,updated:this.env.now()};
-      assert(['default','random'].includes(draft.source),'未知封面类型');
+      if(c.manual&&draft.source==='random')draft.explicit=true;
+      if(draft.source==='first')this.checkedFirst(c,choice);
+      assert(['default','random','first'].includes(draft.source),'未知封面类型');
       if(draft.source==='random')assert(Number.isInteger(draft.ts)&&draft.ts>=c.start&&draft.ts<c.end&&this.coverOptions.get(key)?.has(JSON.stringify([coverURL(choice.url),draft.ts])),'封面未经当前计划读取');
       // Serialize independent image callbacks and merge with the latest account ledger.
       const work=this.coverWrites.catch(()=>{}).then(async()=>{
@@ -780,8 +805,14 @@
         return this.env.lock(plan.uid,async()=>{const ledger=await this.load(plan.uid);ledger.coverDrafts=ledger.coverDrafts||{};ledger.coverDrafts[key]=draft;await this.write(plan.uid,ledger);});
       });this.coverWrites=work;return work;
     }
-    async preparePublishCover(c,ledger) {
-      const plan=this.snapshot;assert(plan&&this.scannedAccount()===plan.uid,'请先扫描以确认账号');const direct=stableCover(c.cover);if(direct)return direct;
+    async preparePublishCover(c,ledger,confirmedFrame) {
+      const plan=this.snapshot;assert(plan&&this.scannedAccount()===plan.uid,'请先扫描以确认账号');if(c.coverSource==='first'){
+        const frame=this.checkedFirst(c,confirmedFrame);
+        const identity='first:'+frame.id,cached=ledger.coverUploads?.[c.key];
+        if(cached?.identity===identity&&stableCover(cached.location))return cached.location;
+        return this.uploadConfirmedCover(plan,c,ledger,identity,frame.blob);
+      }
+      const direct=stableCover(c.cover);if(direct)return direct;
       let source=new URL(coverURL(c.cover)),sourcePath=source.origin+source.pathname,identity=JSON.stringify([c.coverSource||'default',c.coverTimestamp??null,sourcePath]);const cached=ledger.coverUploads?.[c.key];
       if(cached?.identity===identity&&stableCover(cached.location))return cached.location;
       assert(this.env.readImage,'未提供封面读取功能，停止投稿');
@@ -802,6 +833,9 @@
         source=new URL(coverURL(c.cover));sourcePath=source.origin+source.pathname;identity=JSON.stringify([c.coverSource,c.coverTimestamp,sourcePath]);
         try{file=await normalizeImage(await this.env.readImage(c.cover));}catch(error){if(['format','size'].includes(error.imageStage))throw error;throw new Error('已按原时间戳重新取图一次，下载仍失败：'+error.message+'；未上传或投稿');}
       }
+      return this.uploadConfirmedCover(plan,c,ledger,identity,file);
+    }
+    async uploadConfirmedCover(plan,c,ledger,identity,file){
       if(this.stopped)return '';assert(this.snapshot===plan&&this.scannedAccount()===plan.uid,'计划已改变，停止上传封面');
       const csrf=this.env.csrf();assert(/^[0-9a-f]{32}$/i.test(csrf),'未取得有效CSRF，请检查登录状态');
       const data=await this.call('upload',{csrf,file,bucket:'live'},'POST'),location=publishCoverURL(data?.location);
@@ -821,10 +855,16 @@
       if(approvedCovers)assert(Object.keys(approvedCovers).length===keys.length&&Object.keys(approvedCovers).every(k=>keys.includes(k)),'封面确认与选中片段不一致');
       if(approvedTags!==undefined)assert(approvedTags&&Object.keys(approvedTags).length===keys.length&&Object.keys(approvedTags).every(k=>keys.includes(k)),'标签确认与选中片段不一致');
       const tags=Object.fromEntries(keys.map(k=>[k,approvedTags===undefined?[]:approvedVideoTags(approvedTags[k])]));
+      const confirmedFrames=new Map();
       const selected=base.map(c=>{
         const approved={...c,title:checkedTitles.titles[c.key],automaticTitle:c.automaticTitle||c.title};
         if(!approvedCovers)return approved;
-        const choice=approvedCovers[c.key];assert(choice&&['default','random'].includes(choice.source),'请先确认所有片段封面');
+        const choice=approvedCovers[c.key];
+        if(choice?.source==='first'){
+          this.checkedFirst(c,choice);confirmedFrames.set(c.key,{...choice});
+          return {...approved,coverSource:'first',coverTimestamp:c.start};
+        }
+        assert(choice&&['default','random'].includes(choice.source),'请先确认所有片段封面');
         const cover=coverURL(choice.url);
         if(choice.source==='default')assert(cover===(c.defaultCover||c.cover),'默认封面已改变，请重新确认');
         else assert(Number.isInteger(choice.ts)&&choice.ts>=c.start&&choice.ts<c.end&&this.coverOptions.get(c.key)?.has(JSON.stringify([cover,choice.ts])),'随机封面未经本次计划读取，请重新确认');
@@ -853,7 +893,7 @@
           // The scan already obtained available ranges; do not repeat GetSliceStream here.
           const ranges=plan.sessions.find(session=>session.liveKey===c.liveKey)?.ranges;
           assert(ranges?.some(r=>r[0]<=c.start&&r[1]>=c.end),'片段不在扫描确认的录像范围内，请重新扫描');
-          c.cover=await this.preparePublishCover(c,ledger);if(this.stopped)break;
+          c.cover=await this.preparePublishCover(c,ledger,confirmedFrames.get(c.key));if(this.stopped)break;
           await this.requestPause('publish');if(this.stopped)break;assert(this.snapshot===plan,'计划已改变，停止投稿');
           const body=payload(c,this.env.csrf());
           // Persist before POST: a browser crash never causes an automatic resubmission.
@@ -964,7 +1004,7 @@
     assert(parts.length,'无可用录像分片');
     return parts;
   }
-  async function decodeReplayFrame(files,offset,signal){
+  async function decodeReplayFrame(files,offset,signal,cover=false){
     const video=document.createElement('video'),url=URL.createObjectURL(new Blob(files,{type:'video/mp4'}));
     video.muted=true;video.preload='auto';
     try{
@@ -985,8 +1025,10 @@
         video.src=url;
       });
       const canvas=document.createElement('canvas');
-      canvas.width=480;canvas.height=Math.max(1,Math.min(960,Math.round(480*video.videoHeight/video.videoWidth)));
+      canvas.width=cover?Math.min(1920,video.videoWidth):480;
+      canvas.height=Math.max(1,Math.min(cover?3840:960,Math.round(canvas.width*video.videoHeight/video.videoWidth)));
       canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
+      if(cover)return await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.94));
       return canvas.toDataURL('image/jpeg',.85);
     }finally{video.onerror=video.onseeked=video.onloadeddata=null;video.removeAttribute('src');video.load();URL.revokeObjectURL(url);}
   }
@@ -3130,7 +3172,7 @@
     transportSelect.value=env.transport();transportSelect.onchange=()=>{if(running)return;GM_setValue('request-mode-v1',transportSelect.value);requestHint.textContent=transportSelect.value==='page-fetch'?'F12 → Network → Fetch/XHR，筛选 AnchorPublishVideoSlice；不会自动切换请求方式。':'扩展后台HTTP请求，页面Network可能看不到。可在下方查看脱敏记录。';};
     const requestHint=el('span',transportSelect.value==='page-fetch'?'F12 → Network → Fetch/XHR，筛选 AnchorPublishVideoSlice。':'扩展后台HTTP请求，页面Network可能看不到。','note');transportLabel.append(transportSelect);transportLine.append(transportLabel,requestHint);body.append(transportLine);const interval=intervalControl(()=>update());transportLine.append(interval.label,el('small','扫描中的streams和实际publish前使用此间隔；投稿前不再读取streams。','note'));
     const list=el('div',undefined,'review-list');body.append(list);
-    const close=()=>{if(running){stopRequested=true;engine.stop();manuscriptEditor.stop();queueMessage.textContent='正在停止后续片段；当前请求结束后可关闭，已发出的请求不能撤销。';return;}closed=true;disposeZoom();engine.endReview(session);reviewRefresh=null;reviewRequests=null;reviewRefreshedCover=null;for(const e of entries)e.generation++;reviewLayer?.remove();reviewLayer=null;cancelReview=null;renderBusy();};cancelReview=()=>{if(started){stopRequested=true;engine.stop();manuscriptEditor.stop();queueMessage.textContent='已离开回放页，停止后续提交；本窗口保留标题和封面，请返回回放页后继续。';return;}close();};
+    const close=()=>{if(running){stopRequested=true;engine.stop();manuscriptEditor.stop();queueMessage.textContent='正在停止后续片段；当前请求结束后可关闭，已发出的请求不能撤销。';return;}closed=true;disposeZoom();for(const reader of readers.values())reader.close();engine.endReview(session);reviewRefresh=null;reviewRequests=null;reviewRefreshedCover=null;for(const e of entries)e.generation++;reviewLayer?.remove();reviewLayer=null;cancelReview=null;renderBusy();};cancelReview=()=>{if(started){stopRequested=true;engine.stop();manuscriptEditor.stop();queueMessage.textContent='已离开回放页，停止后续提交；本窗口保留标题和封面，请返回回放页后继续。';return;}close();};
     const queueMessage=el('p','已在打开本窗口前完成投稿去重和编号核对；提交复用录像范围与核对结果，不重复扫描，失败不自动重试。','queue-message');queueMessage.setAttribute('role','status');body.append(queueMessage);
     const requestDetails=el('details'),requestSummary=el('summary','请求记录（HTTP；不含Cookie/CSRF）'),requestLog=el('pre');requestLog.className='request-log';requestDetails.append(requestSummary,requestLog);body.append(requestDetails);
     reviewRequests=()=>{requestLog.textContent=[...new Set([...engine.events.filter(e=>e.route==='publish').slice(-24),...engine.events.slice(-16)])].sort((a,b)=>engine.events.indexOf(a)-engine.events.indexOf(b)).map(e=>`${new Date(e.at).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})} ${e.method||''} ${e.route||''} [${e.transport||env.transport()}] ${e.phase==='start'?'开始请求':e.http!==undefined?'HTTP '+e.http+(e.code!==undefined?' / code '+e.code:'')+(Number.isFinite(e.elapsedMs)?' / '+e.elapsedMs+'ms':''):''}${e.message?' · '+e.message:''}${e.error?' · '+e.error:''}${e.traceId?' · trace '+e.traceId:''}`).join('\n');};reviewRequests();
@@ -3151,7 +3193,7 @@
         entry.result.textContent=(LABEL[state]||state)+(t.message?' · '+t.message:'');entry.result.className='queue-result '+(['rejected','remote_failed','unknown','duplicate'].includes(state)?'tone-red':state==='posted'?'tone-green':'tone-blue');
       }
       const locked=running||entry.queueState==='done'||entry.queueState==='unknown';
-      entry.titleInput.disabled=locked;entry.restore.disabled=locked;entry.random.disabled=locked||entry.pending;entry.defaultButton.disabled=locked;entry.refresh.disabled=locked||entry.pending||entry.choice.source!=='random'||!Number.isInteger(entry.choice.ts);
+      entry.titleInput.disabled=locked;entry.restore.disabled=locked;if(entry.first)entry.first.disabled=locked||entry.pending;entry.random.disabled=locked||entry.pending;entry.defaultButton.disabled=locked;entry.refresh.disabled=locked||entry.pending||entry.choice.source!=='random'||!Number.isInteger(entry.choice.ts);
       entry.edit.hidden=!t?.avid;entry.edit.disabled=running;
       entry.tagsUI?.disable(locked);if(entry.tagResult)entry.tagResult.textContent=tagUpdateText(t);
       entry.retry.hidden=!['failed','unknown'].includes(entry.queueState);
@@ -3207,6 +3249,39 @@
         if(closed||version!==entry.saveVersion)return;entry.saveError=true;entry.status.textContent='封面选择保存失败：'+error.message+'。请重新选择封面。';entry.status.classList.add('error');
       }).finally(()=>{if(!closed&&version===entry.saveVersion){entry.savePending=false;update();}});
     }
+    const readers=new Map(),failedSources=new Set();
+    let frameQueue=Promise.resolve();
+    async function firstFrame(entry,manual){
+      if(closed||running||entry.pending||['done','unknown'].includes(entry.queueState))return;
+      if(manual)entry.manual=true;
+      const generation=++entry.generation,{clip}=entry;
+      entry.pending=true;entry.needsChoice=true;entry.status.classList.remove('error');
+      entry.status.textContent='正在读取切片首帧…';update();
+      const current=()=>!closed&&generation===entry.generation;
+      const work=frameQueue.then(async()=>{
+        if(!current())return;
+        const source=snapshot.sessions.find(s=>s.liveKey===clip.liveKey);
+        if(failedSources.has(source)){
+          assert(manual,'本场录像读取失败，请点击“使用首帧”重试');
+          engine.previewStreams.delete(source);failedSources.delete(source);
+        }
+        let reader=readers.get(source);
+        if(!reader){
+          reader=replayPreview(()=>engine.replaySources(snapshot,source),readReplayMedia,(files,offset,signal)=>decodeReplayFrame(files,offset,signal,true));
+          readers.set(source,reader);
+        }
+        try{return await engine.firstCover(clip.key,reader);}
+        catch(error){reader.close();readers.delete(source);if(!closed)failedSources.add(source);throw error;}
+      });
+      frameQueue=work.catch(()=>{});
+      try{
+        const choice=await work;if(!current())return;
+        entry.choice=choice;entry.needsChoice=false;entry.status.textContent='切片首帧 · '+stamp(clip.start);
+        showImage(entry);persist(entry);
+      }catch(error){
+        if(current()){entry.status.textContent=error.message+'，或手动选择其他封面。';entry.status.classList.add('error');}
+      }finally{if(current()){entry.pending=false;update();}}
+    }
     function useDefault(entry){
       if(running||['done','unknown'].includes(entry.queueState))return;entry.manual=true;entry.generation++;entry.pending=false;entry.needsChoice=false;entry.choice={source:'default',url:entry.clip.defaultCover||entry.clip.cover,ts:null};
       entry.random.disabled=false;entry.status.textContent='使用本场默认封面';entry.status.classList.remove('error');showImage(entry);persist(entry);
@@ -3240,8 +3315,9 @@
       }
       titleInput.oninput=saveTitle;titleInput.onblur=()=>{titleInput.value=titleInput.value.trim();saveTitle();};
       info.append(titleLine,titleInput,titleError,el('small',`${stamp(clip.start)} → ${stamp(clip.end)} · ${duration(clip.end-clip.start)}`));
-      const buttons=el('div',undefined,'cover-actions'),status=el('div','等待随机读取关键帧','cover-message');
+      const buttons=el('div',undefined,'cover-actions'),status=el('div',clip.manual?'等待读取切片首帧':'等待随机读取关键帧','cover-message');
       const entry={clip:{...clip},previewRecoveryAttempted:false,saveVersion:0,savePending:false,saveError:false,queueState:'pending',restore,imageBox,status,titleInput,titleError,titleCount,choice:{source:'default',url:clip.defaultCover||clip.cover,ts:null},pending:false,needsChoice:true,imageLoaded:false,imageVersion:0,generation:0,manual:false,lastTimestamp:undefined};
+      if(clip.manual)entry.first=button('使用首帧',()=>firstFrame(entry,true),buttons);
       entry.random=button('随机一帧',()=>randomize(entry,true),buttons);entry.refresh=button('按原时间取图',()=>randomize(entry,true,entry.choice.ts),buttons);entry.defaultButton=button('默认封面',()=>useDefault(entry),buttons);entry.retry=button('发布此段',()=>execute(entry.queueState==='unknown'?[]:[entry],entry.queueState==='unknown'),buttons,'retry-publish');entry.retry.hidden=true;entry.edit=button('继续编辑稿件',()=>{const t=ledger.tasks[clip.key];if(!t?.avid)return;close();openManuscriptEditor([{avid:t.avid,title:t.clip.title,state:LABEL[t.state]}]);},buttons);entry.edit.hidden=true;entry.result=el('div','待确认发布','queue-result');entry.tagResult=el('div','','note');info.append(buttons,status,entry.result,entry.tagResult);entry.tagsUI=tagChooser(info,{uid:snapshot.uid,label:clip.title,title:()=>titleInput.value,topic:clip.topic||''},()=>update());item.append(imageBox,info);list.append(item);entries.push(entry);showImage(entry);
     }
     body.append(el('p','已选标签会随任务保存。取得稿件ID后补写；如仍在处理，请刷新投稿状态，再点“补写已确认标签”。此操作不会重新投稿视频。','note'));
@@ -3253,7 +3329,9 @@
     let next=0;async function worker(){
       let saved;try{saved=await savedChoices;}catch(error){if(!closed){for(const e of entries)if(!e.manual){e.status.textContent='无法读取封面选择：'+error.message+'；可手动重新随机或选择默认封面。';e.status.classList.add('error');}update();}return;}
       while(!closed&&next<entries.length){const entry=entries[next++];if(entry.manual)continue;const old=saved[entry.clip.key];
-        if(old?.source==='default')useDefault(entry);else await randomize(entry,false,old?.source==='random'?old.ts:undefined);
+        if(old?.source==='default')useDefault(entry);
+        else if(entry.clip.manual&&old?.source!=='random')await firstFrame(entry,false);
+        else await randomize(entry,false,old?.source==='random'?old.ts:undefined);
       }
     }
     void worker();void worker();update();

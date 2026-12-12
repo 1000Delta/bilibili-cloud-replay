@@ -788,3 +788,24 @@ test('video preview reuses the scan without persisting stream URLs',async()=>{
  f.engine.snapshot=null;
  await assert.rejects(f.engine.replaySources(plan,session),/计划/);
 });
+
+test('manual first frame uses exact start, uploads the confirmed bytes only and never persists a blob URL',async()=>{
+ const f=uploadFixture(),p=await f.engine.scan(),c=p.clips[0];
+ const {plan,keys}=await f.engine.planHighlights(p.token,[c.key],c.liveKey,[{start:c.start+33,end:c.start+99,topic:'短片'}],false,false);
+ const [key]=keys,review=f.engine.beginReview(plan.token,keys);
+ const blob=new Blob([new Uint8Array([255,216,255,217])],{type:'image/jpeg'});
+ const before=f.calls.length;
+ await assert.rejects(f.engine.firstCover(key,{at:async()=>null}),/首帧/);
+ const choice=await f.engine.firstCover(key,{at:async ts=>{assert.equal(ts,c.start+33);return blob;}});
+ await f.engine.saveCoverChoice(key,choice);
+ assert.equal((await f.engine.savedCoverChoices(keys))[key].source,'first');
+ await assert.rejects(f.engine.publish(keys,plan.token,{[key]:{...choice,ts:c.start}}),/首帧/);
+ assert.equal(f.calls.length,before);
+ await f.engine.publish(keys,plan.token,{[key]:choice});
+ assert.deepEqual(f.calls.slice(before).map(x=>x.route),['upload','publish']);
+ assert.deepEqual(await f.calls[before].p.file.arrayBuffer(),await blob.arrayBuffer());assert.equal(f.reads(),0);
+ assert.equal(f.calls.at(-1).p.av_cover,'http://i0.hdslb.com/bfs/live/uploaded.jpg');
+ assert.ok(!JSON.stringify(f.store).includes('blob:'));
+ f.engine.endReview(review);
+ assert.throws(()=>f.engine.saveCoverChoice(key,choice),/首帧/);
+});
