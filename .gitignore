@@ -19,5 +19,6 @@
 
 !tests/collections.test.cjs
 !tests/collection-matching.test.cjs
+!tests/media-editing.test.cjs
 !tests/ui/collections-dom.cjs
 !tests/ui/collections-dom-results.json

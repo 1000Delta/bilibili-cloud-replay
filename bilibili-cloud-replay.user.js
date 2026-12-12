@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手（默认只读）
 // @namespace    local.bilibili.cloud-replay
-// @version      0.8.2
+// @version      0.9.0
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -25,7 +25,7 @@
   'use strict';
   const API = 'https://api.live.bilibili.com/xlive/app-blink/v1/anchorVideo/';
   const NAV = 'https://api.bilibili.com/x/web-interface/nav';
-  const ROUTES = Object.freeze({collections:'https://member.bilibili.com/x2/creative/web/seasons',collectionDetail:'https://member.bilibili.com/x2/creative/web/season',collectionSection:'https://member.bilibili.com/x2/creative/web/season/section',createCollection:'https://member.bilibili.com/x2/creative/web/season/add',addCollectionEpisodes:'https://member.bilibili.com/x2/creative/web/season/section/episodes/add',collectionVideoParts:'https://member.bilibili.com/x/web/archive/videos',sessionData:API+'GetLiveSessionData',manuscript:'https://member.bilibili.com/x/vupre/web/archive/view',editManuscript:'https://member.bilibili.com/x/vu/web/edit',replays: API+'AnchorGetReplayList', published: API+'AnchorGetVideoSliceList', streams: API+'GetSliceStream', publish: API+'AnchorPublishVideoSlice', nav: NAV,frames:API+'GetAnchorVideoKeyFrame',upload:'https://api.bilibili.com/x/upload/web/image'});
+  const ROUTES = Object.freeze({videoShots:'https://api.bilibili.com/x/player/videoshot',collections:'https://member.bilibili.com/x2/creative/web/seasons',collectionDetail:'https://member.bilibili.com/x2/creative/web/season',collectionSection:'https://member.bilibili.com/x2/creative/web/season/section',createCollection:'https://member.bilibili.com/x2/creative/web/season/add',addCollectionEpisodes:'https://member.bilibili.com/x2/creative/web/season/section/episodes/add',collectionVideoParts:'https://member.bilibili.com/x/web/archive/videos',sessionData:API+'GetLiveSessionData',manuscript:'https://member.bilibili.com/x/vupre/web/archive/view',editManuscript:'https://member.bilibili.com/x/vu/web/edit',replays: API+'AnchorGetReplayList', published: API+'AnchorGetVideoSliceList', streams: API+'GetSliceStream', publish: API+'AnchorPublishVideoSlice', nav: NAV,frames:API+'GetAnchorVideoKeyFrame',upload:'https://api.bilibili.com/x/upload/web/image'});
   const MAX = 7200, CHUNK = 7190, SETTLE = 300, MAX_PAGES = 250;
   const BLOCKED = new Set(['sending','unknown','accepted','processing','posted','remote_failed','rejected','duplicate']);
   const LABEL = {ready:'待确认',sending:'正在提交',unknown:'结果不明，禁止重发',accepted:'已提交，等待云端处理',processing:'云端处理中',posted:'已投稿，转码审核另查',remote_failed:'云端投稿失败',rejected:'提交被拒绝',duplicate:'已有内容或标题冲突',retry_ready:'待投稿（已重置）'};
@@ -110,6 +110,14 @@
       onload:r=>{if(r.status<200||r.status>=300){reject(imageFailure('封面下载返回HTTP '+r.status+'，未进入上传','download',{imageHTTP:r.status}));return;}if(r.finalUrl&&new URL(r.finalUrl).origin!==new URL(url).origin){reject(imageFailure('封面图片重定向，停止读取','download'));return;}validate(r.response,r.status).then(resolve,reject);},
       onerror:()=>reject(imageFailure('封面下载网络错误，未取得图片字节','download')),ontimeout:()=>reject(imageFailure('封面下载超时，未取得图片字节','download'))}));
   };}
+  async function cropCoverImage(blob,rect){
+    const bitmap=await createImageBitmap(blob);
+    try{assert(rect.x>=0&&rect.y>=0&&rect.x+rect.width<=bitmap.width&&rect.y+rect.height<=bitmap.height,'预览帧裁剪位置超出图片');
+      const canvas=document.createElement('canvas');canvas.width=rect.width;canvas.height=rect.height;
+      canvas.getContext('2d').drawImage(bitmap,rect.x,rect.y,rect.width,rect.height,0,0,rect.width,rect.height);
+      return normalizeImage(await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('封面编码失败')),'image/jpeg',.92)));
+    }finally{bitmap.close();}
+  }
   function overlaps(a,b,c,d) {return a<d && c<b;}
   function merge(ranges) {
     const out=[];
@@ -675,7 +683,7 @@
       assert(this.snapshot===plan&&this.scannedAccount()===plan.uid,'计划已改变，未保存封面上传结果');ledger.coverUploads=ledger.coverUploads||{};ledger.coverUploads[c.key]={identity,location,at:this.env.now()};
       await this.write(plan.uid,ledger);return location;
     }
-    async publish(keys,token,approvedCovers,approvedTitles) {
+    async publish(keys,token,approvedCovers,approvedTitles,approvedTags) {
       const plan=this.snapshot;
       assert(plan&&plan.token===token,'计划已改变，请重新确认');
       assert(plan.publicationsComplete!==false,'请先完整核对投稿并重新确认标题');
@@ -686,6 +694,8 @@
       if(approvedTitles!==undefined)assert(approvedTitles&&typeof approvedTitles==='object'&&!Array.isArray(approvedTitles)&&Object.keys(approvedTitles).length===keys.length&&Object.keys(approvedTitles).every(k=>keys.includes(k)),'标题确认与选中片段不一致');
       const checkedTitles=validateTitleDrafts(base,approvedTitles);assert(!Object.keys(checkedTitles.errors).length,Object.values(checkedTitles.errors)[0]||'请检查标题');
       if(approvedCovers)assert(Object.keys(approvedCovers).length===keys.length&&Object.keys(approvedCovers).every(k=>keys.includes(k)),'封面确认与选中片段不一致');
+      if(approvedTags!==undefined)assert(approvedTags&&Object.keys(approvedTags).length===keys.length&&Object.keys(approvedTags).every(k=>keys.includes(k)),'标签确认与选中片段不一致');
+      const tags=Object.fromEntries(keys.map(k=>[k,approvedTags===undefined?[]:approvedVideoTags(approvedTags[k])]));
       const selected=base.map(c=>{
         const approved={...c,title:checkedTitles.titles[c.key],automaticTitle:c.automaticTitle||c.title};
         if(!approvedCovers)return approved;
@@ -722,7 +732,7 @@
           await this.requestPause('publish');if(this.stopped)break;assert(this.snapshot===plan,'计划已改变，停止投稿');
           const body=payload(c,this.env.csrf());
           // Persist before POST: a browser crash never causes an automatic resubmission.
-          ledger.tasks[c.key]={...old,state:'sending',clip:c,approvedTitle:c.title,automaticTitle:c.automaticTitle,approvedCover:{url:c.cover,source:c.coverSource||'default',ts:c.coverTimestamp??null},updated:this.env.now(),attempts:(old.attempts||0)+1};
+          ledger.tasks[c.key]={...old,state:'sending',clip:c,approvedTags:tags[c.key],tagUpdate:{state:tags[c.key].length?'pending':'discarded'},approvedTitle:c.title,automaticTitle:c.automaticTitle,approvedCover:{url:c.cover,source:c.coverSource||'default',ts:c.coverTimestamp??null},updated:this.env.now(),attempts:(old.attempts||0)+1};
           ledger.nextSubmitAt=this.env.now()+30;
           await this.write(plan.uid,ledger);
           if(this.stopped) {ledger.tasks[c.key]={...old,state:'retry_ready',clip:c,message:'发送前已停止，未调用投稿接口'};await this.write(plan.uid,ledger);break;}
@@ -731,6 +741,7 @@
             const id=result?.video_slice_id;
             assert(id!==undefined&&/^\d+$/.test(String(id)),'服务器返回成功但缺少切片ID');
             Object.assign(ledger.tasks[c.key],{state:'accepted',sliceId:String(id),message:'已受理，尚未证明投稿完成'});
+            if(/^[1-9]\d*$/.test(String(result.avid||'')))ledger.tasks[c.key].avid=String(result.avid);
             await this.write(plan.uid,ledger);
             this.notify({stage:'accepted',text:`已提交 · ${index+1}/${selected.length}`,done:index+1,total:selected.length,title:c.title});
           } catch(e) {
@@ -818,6 +829,34 @@
   function uniqueTags(values) {
     const seen=new Set();return values.map(v=>String(v).trim()).filter(v=>{const key=v.normalize('NFC');if(!v||seen.has(key))return false;seen.add(key);return true;});
   }
+  // Suggestions are local and deterministic. Dates and episode counters are not tags.
+  function suggestVideoTags({title='',topic='',existing=[]}={}){
+    const seen=new Set(uniqueTags(existing).map(v=>v.normalize('NFC').toLocaleLowerCase())),out=[],budget=Math.max(0,10-seen.size);
+    const offer=(value,reason)=>{value=String(value).replace(/[,，\r\n\u0000-\u001f]/g,' ').replace(/\s+/g,' ').trim();const key=value.normalize('NFC').toLocaleLowerCase();
+      if(value.length<2||value.length>20||/^\d+$/.test(value)||seen.has(key)||out.length>=budget)return;out.push({value,reason});seen.add(key);};
+    const clean=value=>String(value).replace(/\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b.*$/u,'').replace(/[【（\[(].*?[】）\])]/gu,' ').replace(/\s+\d{2,3}\s*$/u,'').trim();
+    const base=clean(topic)||clean(title);offer(base,'直播主题 / 标题');
+    for(const part of base.split(/\s*[|｜·:：]\s*|\s+(?:PC|PS[345]|XBOX|NS|困难难度|最高难度|实况|直播回放)\b/iu))offer(part,'主题关键词');
+    for(const tag of bracketTags(title))offer(tag,'标题括号');
+    const suffix=/\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\s+\d{1,3}\s+(.+)$/u.exec(title)?.[1];
+    if(suffix)for(const part of suffix.split(/[|｜·，,：:]/u))offer(clean(part),'本段主题');
+    for(const tag of String(title).matchAll(/[#＃]([^#＃\s,，]{2,20})/gu))offer(tag[1],'标题话题');
+    offer('直播回放','视频类型');offer('直播切片','视频类型');return out;
+  }
+  function approvedVideoTags(values){
+    assert(Array.isArray(values)&&values.every(v=>typeof v==='string'&&v.trim()&&v.trim().length<=20&&!/[,\r\n\u0000-\u001f]/.test(v)),'请选择有效标签（每项1–20字符，不含英文逗号或换行）');
+    const result=uniqueTags(values);assert(result.length<=10,'本工具每次最多确认10个标签');return result;
+  }
+  function videoShotFrame(data,random=Math.random,previous){
+    const cols=Number(data?.img_x_len),rows=Number(data?.img_y_len),width=Number(data?.img_x_size),height=Number(data?.img_y_size);
+    assert([cols,rows,width,height].every(v=>Number.isInteger(v)&&v>0&&v<=4096)&&cols*width<=16384&&rows*height<=16384,'视频预览帧尺寸无法识别');
+    assert(Array.isArray(data.image)&&data.image.length&&Array.isArray(data.index)&&data.index.length,'此视频尚无预览帧，请稍后重试或使用仍保留的云端回放');
+    const count=Math.min(data.index.length,data.image.length*cols*rows),u=random();assert(u>=0&&u<1,'随机数无效');
+    const skip=Number.isInteger(previous)&&previous>=0&&previous<count&&count>1;let index=Math.floor(u*(count-(skip?1:0)));if(skip&&index>=previous)index++;
+    const ts=Number(data.index[index]);assert(Number.isFinite(ts)&&ts>=0,'视频预览帧时间无效');
+    return {index,ts,url:coverURL(data.image[Math.floor(index/(cols*rows))]),rect:{x:index%cols*width,y:Math.floor(index%(cols*rows)/cols)*height,width,height}};
+  }
+  function matchesEdit(data,target){return stableJSON(manuscriptFields(data))===stableJSON({title:target.title,tag:target.tag,desc:target.desc})&&(!target.cover||new URL(coverURL(data.archive.cover)).pathname===new URL(coverURL(target.cover)).pathname);}
   function bracketTags(text) {
     const pairs={'（':'）','【':'】','(':')','[':']'},closing=new Set(Object.values(pairs)),stack=[],out=[];
     for(const char of String(text)){
@@ -891,30 +930,88 @@
       assert([0,1].includes(Number(open))&&open!==null&&open!==undefined,'稿件字幕设置无法识别');
       body.subtitle={open:Number(open),lan:data.subtitle.lan||''};
     }
+    if(target.cover){body.cover=publishCoverURL(target.cover);body.cover43=body.cover;body.ai_cover=0;}
     return {...body,csrf};
   }
   const EDIT_LABEL={ready:'待确认',sending:'正在保存',verified:'已回读确认（审核状态另查）',accepted:'已受理，等待回读确认',unknown:'结果不明，禁止重发',rejected:'服务器拒绝，可重试固定目标',conflict:'数据已变化，请重新预览',failed:'发送前失败，可重试',cancelled:'已取消后续',unchanged:'没有变化'};
   class ManuscriptEditor {
-    constructor(engine){this.engine=engine;this.env=engine.env;this.plans=new Map();this.running=false;this.stopped=false;}
+    constructor(engine){this.engine=engine;this.env=engine.env;this.plans=new Map();this.running=false;this.stopped=false;this.coverChoices=new Map();this.shots=new Map();this.sprites=new Map();}
     stop(){this.stopped=true;}
     async read(identity,uid){return manuscriptData(await this.engine.call('manuscript',identity),identity,uid);}
     async prepare(infos){
       assert(!this.running,'正在编辑，请等待当前队列结束');const uid=await this.engine.account(),items=[],seen=new Set();
       for(const info of infos){
         const identity=manuscriptIdentity(info),data=await this.read(identity,uid),aid=String(data.archive.aid);
-        if(seen.has(aid))continue;seen.add(aid);items.push({aid,data});
+        if(seen.has(aid))continue;seen.add(aid);
+        const known=this.engine.snapshot?.uid===uid?this.engine.snapshot.published?.find(p=>p.avid===aid||p.bvid&&p.bvid===data.archive.bvid):null;
+        let source=known||info;
+        const book=await this.engine.load(uid),own=Object.values(book.tasks).find(t=>String(t.avid)===aid&&t.clip);
+        if(own)source={...source,...own.clip,liveKey:own.clip.liveKey};
+        const liveKey=source.liveKey||source.origin?.session?.liveKey,start=source.start,end=source.end;
+        items.push({aid,data,source:/^\d+$/.test(liveKey||'')&&Number.isInteger(start)&&Number.isInteger(end)&&end>start?{liveKey,start,end}:null,approvedTags:own?.approvedTags||[]});
       }
       assert(items.length,'请选择已有稿件');return {uid,items};
     }
     preview(session,operations){
-      assert(!this.running,'正在编辑');const items=session.items.map(item=>({aid:item.aid,before:structuredClone(item.data),target:editTarget(item.data,operations[item.aid]||{})}));
+      assert(!this.running,'正在编辑');const items=session.items.map(item=>{
+        const op=operations[item.aid]||{},choice=op.coverChoiceId?this.coverChoices.get(op.coverChoiceId):null;
+        if(op.coverChoiceId)assert(choice&&choice.uid===session.uid&&choice.aid===item.aid,'随机封面不属于本次稿件，请重新选择');
+        return {aid:item.aid,before:structuredClone(item.data),target:editTarget(item.data,op),...(choice?{coverChoice:{id:choice.id,label:choice.label}}:{})};
+      });
       const token='edit-'+crypto.randomUUID(),plan={uid:session.uid,items};this.plans.set(token,structuredClone(plan));
       return {token,uid:plan.uid,items:structuredClone(items)};
     }
     async reconcile(uid,job){
-      try{const current=await this.read({aid:job.aid},uid);if(stableJSON(manuscriptFields(current))===stableJSON(job.target)){job.state='verified';job.message='目标字段已回读确认';}}
+      try{const current=await this.read({aid:job.aid},uid);if(matchesEdit(current,job.target)){job.state='verified';job.message='目标字段已回读确认';}}
       catch(error){job.message='回读未完成：'+error.message;}
       return job;
+    }
+    async randomCover(session,aid,previous){
+      assert(!this.running&&await this.engine.account()===session.uid,'账号已改变，停止读取封面');
+      const item=session.items.find(i=>i.aid===aid);assert(item,'稿件不在当前编辑范围');assert(!item.data.archive.is_ab_cover,'AB封面稿件请在创作中心修改封面');
+      let file,label,ts,frameIndex,partIndex=0;
+      if(item.source){
+        try{ts=randomFrameTimestamp(item.source,previous?.ts,this.env.random||Math.random);
+          const d=await this.engine.call('frames',{live_key:item.source.liveKey,time_list:String(ts),csrf:this.env.csrf()},'POST'),frame=frameSelection(item.source,d,ts);
+          file=await normalizeImage(await this.env.readImage(frame.url));label='云端关键帧 · '+stamp(frame.ts);ts=frame.ts;
+        }catch(error){if(error.apiCode===-101)throw error;this.engine.log({route:'edit-cover',method:'GET',phase:'fallback',message:'云端帧不可用，改读稿件预览帧'});}
+      }
+      if(!file){
+        const parts=item.data.videos;partIndex=parts.length>1?Math.floor((this.env.random||Math.random)()*parts.length):0;const part=parts[partIndex];
+        assert(/^[1-9]\d*$/.test(String(part.cid)),'视频CID尚未就绪');const key=aid+':'+part.cid;
+        let data=this.shots.get(key);if(!data){data=await this.engine.call('videoShots',{aid,cid:part.cid,index:1});this.shots.set(key,data);}
+        const frame=videoShotFrame(data,this.env.random||Math.random,previous?.partIndex===partIndex?previous.frameIndex:undefined);
+        let sprite=this.sprites.get(frame.url);if(!sprite){sprite=await this.env.readImage(frame.url);if(this.sprites.size>=4)this.sprites.delete(this.sprites.keys().next().value);this.sprites.set(frame.url,sprite);}
+        file=await normalizeImage(await this.env.cropImage(sprite,frame.rect));ts=frame.ts;frameIndex=frame.index;
+        label=`视频预览帧 · 第${partIndex+1}P ${duration(Math.floor(ts))} · ${frame.rect.width}×${frame.rect.height}（低清）`;
+      }
+      assert(await this.engine.account()===session.uid,'账号已改变，未采用封面');
+      const choice={id:crypto.randomUUID(),uid:session.uid,aid,file,label,ts,frameIndex,partIndex};this.coverChoices.set(choice.id,choice);
+      return {id:choice.id,blob:file,label,ts,frameIndex,partIndex};
+    }
+    async uploadCover(uid,item,ledger){
+      const key=item.aid+':'+item.coverChoice.id,cached=ledger.editCoverUploads?.[key];if(cached&&stableCover(cached))return cached;
+      const choice=this.coverChoices.get(item.coverChoice.id);assert(choice&&choice.uid===uid&&choice.aid===item.aid,'封面预览已失效，请重新打开选择');
+      const result=await this.engine.call('upload',{file:choice.file,bucket:'live',csrf:this.env.csrf()},'POST'),url=publishCoverURL(result?.location);
+      ledger.editCoverUploads||={};ledger.editCoverUploads[key]=url;await this.engine.write(uid,ledger);return url;
+    }
+    async applyPublicationTags(keys,{shouldStop=()=>false}={}){
+      const uid=this.engine.scannedAccount(),book=await this.engine.load(uid),results=[];
+      for(const key of [...new Set(keys)]){
+        if(shouldStop())break;
+        const task=book.tasks[key],tags=approvedVideoTags(task?.approvedTags||[]);
+        if(!tags.length||task.tagUpdate?.state==='verified')continue;
+        if(!task.avid||!['accepted','processing','posted'].includes(task.state)){results.push({key,state:'pending',message:'等待稿件ID；请稍后刷新投稿状态'});continue;}
+        let result;
+        try{const session=await this.prepare([{avid:task.avid}]);assert(session.uid===uid,'账号已改变');
+          if(shouldStop())break;const preview=this.preview(session,{[task.avid]:{addTags:tags}}),jobs=await this.execute(preview.token,{confirmed:true});result=jobs[0];
+          if(['verified','unchanged'].includes(result?.state))assert(tags.every(tag=>result.target.tag.split(',').includes(tag)),'本次回读并非已确认标签，请重新预览');
+        }catch(error){result={state:'failed',message:error.message};}
+        const state=['verified','unchanged'].includes(result?.state)?'verified':result?.state||'failed';
+        await this.env.lock(uid,async()=>{const current=await this.engine.load(uid),t=current.tasks[key];
+          assert(t?.avid===task.avid&&stableJSON(t.approvedTags)===stableJSON(tags),'标签任务已改变');t.tagUpdate={state,message:result?.message||'',updated:this.env.now()};await this.engine.write(uid,current);});
+        results.push({key,state,message:result?.message||''});
+      }return results;
     }
     async execute(token,{confirmed=false,checkOnly=false,progress=()=>{}}={}){
       assert(confirmed||checkOnly,'需要明确确认后才能保存');assert(!this.running,'已有编辑队列正在运行');
@@ -940,8 +1037,16 @@
             assert(await this.engine.account()===plan.uid,'登录账号已改变，停止保存');
             const current=await this.read({aid:item.aid},plan.uid);
             if(stableJSON(current)!==stableJSON(item.before)){job.state='conflict';job.message='预览后稿件发生变化，未提交';await save();report(job);continue;}
-            if(stableJSON(manuscriptFields(current))===stableJSON(item.target)){job.state='unchanged';await save();report(job);continue;}
-            const body=editPayload(current,item.target,this.env.csrf());
+            if(!item.coverChoice&&matchesEdit(current,item.target)){job.state='unchanged';await save();report(job);continue;}
+            if(item.coverChoice){
+              job.target.cover=await this.uploadCover(plan.uid,item,ledger);
+              if(!this.stopped){
+                assert(await this.engine.account()===plan.uid,'上传期间登录账号已改变，停止保存');
+                if(stableJSON(await this.read({aid:item.aid},plan.uid))!==stableJSON(current)){job.state='conflict';job.message='上传期间稿件发生变化，未提交';await save();report(job);continue;}
+              }
+            }
+            if(this.stopped){job.state='cancelled';await save();report(job);continue;}
+            const body=editPayload(current,job.target,this.env.csrf());
             if(this.stopped){job.state='cancelled';report(job);continue;}
             job.state='sending';await save(); // Journal before the only POST; reloads must never repeat it.
             if(this.stopped){job.state='cancelled';await save();report(job);continue;}
@@ -1247,10 +1352,11 @@
       }return changed;}
     };
   }
-  const core={CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
+  const core={suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
   if(typeof module==='object'&&module.exports) {module.exports=core;return;}
   if(window.top!==window.self) return;
   const env={
+    cropImage:cropCoverImage,
     now:()=>Math.floor(Date.now()/1000),sleep,
     cacheRead:async uid=>parseJSON(GM_getValue('scan-cache-v3-'+uid,'{}')),
     cacheWrite:async(uid,value)=>GM_setValue('scan-cache-v3-'+uid,JSON.stringify(value)),
@@ -1351,18 +1457,39 @@
     trigger.onclick=e=>e.stopPropagation();popup.onclick=e=>e.stopPropagation();return wrap;
   }
   const manuscriptEditor=new ManuscriptEditor(engine);
+  function tagUpdateText(task){
+    if(!task?.approvedTags?.length)return '';
+    const label=task.tagUpdate?.state==='verified'?'标签已回读确认':task.tagUpdate?.state==='unknown'?'标签结果不明，先核对':task.avid?'标签待补写 / 核对':'标签已保存，等待稿件ID';
+    return label+'：'+task.approvedTags.join('、')+(task.tagUpdate?.message?' · '+task.tagUpdate.message:'');
+  }
+  async function applySavedTags(keys){
+    const results=await manuscriptEditor.applyPublicationTags(keys),account=engine.scannedAccount();syncLedger(account,await engine.load(account));render();
+    message(`标签处理完成：${results.filter(r=>r.state==='verified').length} 份已确认，其余请查看任务记录。`);return results;
+  }
+  function tagChooser(parent,source,onChange){
+    const box=el('div',undefined,'tag-suggestions'),heading=el('strong','自动生成的标签'),hint=el('small',' 根据标题、直播主题及括号内容本地生成；勾选保留，取消丢弃。'),list=el('div');let rows=[];
+    box.append(heading,hint,list);box.setAttribute('aria-label','标签建议 · '+source.label);
+    const draw=()=>{rows=[];list.replaceChildren();for(const suggestion of suggestVideoTags({title:source.title(),topic:source.topic||'',existing:source.existing?.()||[]})){
+      const label=el('label'),check=el('input');check.type='checkbox';check.checked=true;check.setAttribute('aria-label','保留标签 '+suggestion.value+' · '+source.label);check.onchange=onChange;
+      label.title=suggestion.reason;label.append(check,document.createTextNode(suggestion.value));list.append(label);rows.push({check,value:suggestion.value});
+    }if(!rows.length)list.append(el('small','没有新的标签建议。'));};
+    const regenerate=()=>{draw();onChange();},retain=()=>{rows.forEach(r=>r.check.checked=true);onChange();},discard=()=>{rows.forEach(r=>r.check.checked=false);onChange();};
+    button('重新生成标签',regenerate,box);button('全部保留',retain,box);button('全部丢弃',discard,box);parent.append(box);draw();
+    return {values:()=>approvedVideoTags(rows.filter(r=>r.check.checked).map(r=>r.value)),disable:value=>{for(const n of box.querySelectorAll('button,input'))n.disabled=value;},regenerate,retain,discard,box};
+  }
   let editLayer=null;
   function openManuscriptEditor(infos){
     if(active||editLayer?.isConnected||collectionLayer?.isConnected)return;
     const layer=el('div'),shadow=layer.attachShadow({mode:'open'}),dialog=el('dialog'),style=el('style');editLayer=layer;
     style.textContent=`dialog{box-sizing:border-box;width:min(900px,94vw);max-height:90vh;border:1px solid #ccdbe7;border-radius:12px;padding:22px;color:#243b50;font:14px/1.6 system-ui;background:#fff}dialog::backdrop{background:#10243d70}h2{margin-top:0}button,input,textarea,select{font:inherit}button{cursor:pointer;padding:6px 12px;margin:4px;border:1px solid #b9cedb;border-radius:6px;background:#f4f9fc;color:#176589}button:disabled{opacity:.5;cursor:default}input:not([type=checkbox]),textarea{box-sizing:border-box;width:100%;padding:7px;border:1px solid #bdcdd9;border-radius:5px}textarea{min-height:70px}label{display:block;margin:8px 0}fieldset{margin:12px 0;border:1px solid #d5e1ea;border-radius:7px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f2f6f9;padding:12px}.status{color:#9c4d12}.actions{position:sticky;bottom:0;background:white;padding:8px 0}.candidates label{display:inline-flex;gap:5px;margin-right:12px}.candidates input[type=text]{width:150px}.hint{color:#586d7d;font-size:12px}`;
+    style.textContent+='.tag-suggestions{background:#f3f8fb;padding:10px;border:1px solid #d5e1ea;border-radius:7px;margin:10px 0}.tag-suggestions label{display:inline-flex;gap:4px;margin:4px 10px 4px 0}.edit-cover{max-width:240px;max-height:140px;object-fit:contain;display:block;border-radius:6px}.cover-compare{display:flex;gap:12px;flex-wrap:wrap}';
     const heading=el('h2',infos.length===1?'继续编辑稿件':'历史投稿批量编辑'),hint=el('p',infos.length===1?'打开后自动读取最新稿件，再预览修改。保存可能触发重新审核；“已投稿”不代表审核通过。':'先选择稿件并读取最新信息，再预览修改。保存可能触发重新审核；“已投稿”不代表审核通过。'),content=el('div'),notice=el('p','','status'),actions=el('div',undefined,'actions');notice.setAttribute('role','status');
     const transportLabel=el('label','请求方式'),editTransport=el('select');editTransport.setAttribute('aria-label','稿件编辑请求方式');
     for(const [value,text]of [['page-fetch','页面 fetch'],['extension-http','扩展 HTTP']]){const option=el('option',text);option.value=value;editTransport.append(option);}editTransport.value=env.transport();
     editTransport.onchange=()=>{GM_setValue('request-mode-v1',editTransport.value);invalidate();};transportLabel.append(editTransport,el('small',' 读取遇到 CORS 可手动改用扩展 HTTP；发送后不会自动切换重试。','hint'));
     dialog.append(heading,hint,transportLabel,content,notice,actions);shadow.append(style,dialog);document.body.append(layer);dialog.showModal();
-    let busy=false,preview=null,session=null,entries=[],previewBox=null;
-    const close=()=>{if(busy){manuscriptEditor.stop();notice.textContent='已停止后续任务，请等当前请求结束后关闭。';return;}layer.remove();editLayer=null;renderBusy();};
+    let busy=false,preview=null,session=null,entries=[],previewBox=null;const objectURLs=new Set(),issuedChoices=new Set();
+    const close=()=>{if(busy){manuscriptEditor.stop();notice.textContent='已停止后续任务，请等当前请求结束后关闭。';return;}for(const url of objectURLs)URL.revokeObjectURL(url);for(const id of issuedChoices)manuscriptEditor.coverChoices.delete(id);layer.remove();editLayer=null;renderBusy();};
     dialog.oncancel=e=>{e.preventDefault();close();};button('关闭',close,actions);
     const stop=button('停止后续',()=>{manuscriptEditor.stop();notice.textContent='已请求停止，当前请求无法撤销。';},actions);stop.disabled=true;
     const setBusy=value=>{busy=value;active=value;editTransport.disabled=value;renderBusy();for(const n of content.querySelectorAll('button,input,textarea,select'))n.disabled=value||n.dataset.unavailable==='true';stop.disabled=!value;save.disabled=value||!preview;check.disabled=value||!preview;};
@@ -1377,8 +1504,9 @@
     const check=button('只核对保存结果',()=>work(async()=>{await manuscriptEditor.execute(preview.token,{checkOnly:true,progress:showResult});notice.textContent='核对完成；未确认结果的稿件不会重发。';}),actions);check.disabled=true;
     function showResult(job){const entry=entries.find(e=>e.aid===job.aid);if(entry)entry.result.textContent=(EDIT_LABEL[job.state]||job.state)+(job.message?' · '+job.message:'');}
     function renderEditor(){
-      content.replaceChildren();entries=[];notice.textContent='已读取最新稿件。括号候选默认不选中；添加前可以修改文字。';
+      content.replaceChildren();entries=[];notice.textContent='已读取最新稿件并生成标签建议。取消勾选可丢弃；原有标签保留。随机封面先预览，确认保存时才上传。';
       if(session.items.length>1){
+        button('全部重新生成标签',()=>entries.forEach(e=>e.tagsUI.regenerate()),content);button('丢弃全部标签建议',()=>entries.forEach(e=>e.tagsUI.discard()),content);
         const bulk=el('fieldset');bulk.append(el('legend','批量规则（先应用到下方草稿）'));
         const find=field(bulk,'标题查找文字'),replace=field(bulk,'替换为'),prefix=field(bulk,'标题前缀'),suffix=field(bulk,'标题后缀'),add=field(bulk,'追加标签（英文逗号分隔）'),remove=field(bulk,'移除标签（英文逗号分隔）'),desc=field(bulk,'批量简介', '',true),mode=el('select');mode.setAttribute('aria-label','批量简介操作');
         for(const [value,text]of [['keep','保留简介'],['append','追加简介'],['replace','替换简介']]){const option=el('option',text);option.value=value;mode.append(option);}mode.onchange=invalidate;bulk.append(mode);
@@ -1392,11 +1520,22 @@
         const box=el('fieldset');box.append(el('legend','av'+item.aid));const title=field(box,'标题 · av'+item.aid,item.data.archive.title),tags=field(box,'标签（英文逗号分隔） · av'+item.aid,item.data.archive.tag),desc=field(box,'视频简介 · av'+item.aid,item.data.archive.desc,true),candidates=el('div',undefined,'candidates'),result=el('p','','status');
         result.setAttribute('role','status');
         button('识别标题括号标签',()=>{candidates.replaceChildren();const values=bracketTags(title.value);if(!values.length)candidates.append(el('span','没有有效的括号候选'));for(const value of values){const label=el('label'),checked=el('input'),text=el('input');checked.type='checkbox';checked.setAttribute('aria-label','选择标签 '+value);text.type='text';text.value=value;text.setAttribute('aria-label','候选标签 '+value);label.append(checked,text);candidates.append(label);}if(values.length)button('追加已勾选候选到草稿',()=>{const selected=[...candidates.querySelectorAll('label')].filter(n=>n.querySelector('[type=checkbox]').checked).map(n=>n.querySelector('[type=text]').value);tags.value=uniqueTags([...tags.value.split(','),...selected]).join(',');invalidate();},candidates);},box);
-        box.append(candidates,el('p','封面、分区、视频列表及其他设置保留。富文本简介请使用创作中心编辑。','hint'),result);link('打开创作中心','https://member.bilibili.com/platform/upload-manager/article',box);content.append(box);entries.push({aid:item.aid,title,tags,desc,candidates,result});
+        const entry={aid:item.aid,title,tags,desc,candidates,result,coverChoice:null,coverReady:true};
+        entry.tagsUI=tagChooser(box,{label:'av'+item.aid,title:()=>title.value,existing:()=>tags.value.split(',')},invalidate);
+        const coverBox=el('div'),image=el('img'),coverNote=el('p','当前封面；随机预览不会上传。','hint');image.className='edit-cover';image.alt='封面预览 · av'+item.aid;image.referrerPolicy='no-referrer';image.src=coverURL(item.data.archive.cover);coverBox.append(image,coverNote);
+        button('随机更新封面',()=>work(async()=>{
+          invalidate();const choice=await manuscriptEditor.randomCover(session,item.aid,entry.coverChoice);issuedChoices.add(choice.id);
+          const url=URL.createObjectURL(choice.blob);objectURLs.add(url);entry.coverChoice={...choice,url};entry.coverReady=false;coverNote.textContent=choice.label+'；请核对后生成修改预览。';
+          image.onload=()=>{entry.coverReady=true;};image.onerror=()=>{entry.coverReady=false;coverNote.textContent='所选封面预览失败，请重新随机或保留当前封面。';invalidate();};image.src=url;
+        }),coverBox);
+        button('保留当前封面',()=>{entry.coverChoice=null;entry.coverReady=true;image.onload=image.onerror=null;image.src=coverURL(item.data.archive.cover);coverNote.textContent='保留当前封面';invalidate();},coverBox);
+        box.append(candidates,coverBox,el('p','分区、全部分P等设置保留。富文本简介请使用创作中心编辑。','hint'),result);link('打开创作中心','https://member.bilibili.com/platform/upload-manager/article',box);content.append(box);entries.push(entry);
       }
       button('生成修改前后预览',()=>{try{
-        const operations=Object.fromEntries(entries.map(e=>[e.aid,{title:e.title.value,tags:e.tags.value.split(','),descMode:'replace',desc:e.desc.value}]));preview=manuscriptEditor.preview(session,operations);previewBox.replaceChildren();
+        assert(entries.every(e=>!e.coverChoice||e.coverReady),'请等待所选封面预览成功，或保留当前封面');
+        const operations=Object.fromEntries(entries.map(e=>[e.aid,{title:e.title.value,tags:uniqueTags([...e.tags.value.split(','),...e.tagsUI.values()]),descMode:'replace',desc:e.desc.value,...(e.coverChoice?{coverChoiceId:e.coverChoice.id}:{})}]));preview=manuscriptEditor.preview(session,operations);previewBox.replaceChildren();
         for(const item of preview.items){const before=manuscriptFields(item.before),block=el('pre');block.textContent=`av${item.aid}\n标题：${before.title}\n→ ${item.target.title}\n标签：${before.tag}\n→ ${item.target.tag}\n简介：${before.desc}\n→ ${item.target.desc}`;previewBox.append(block);}
+        for(const item of preview.items)if(item.coverChoice){const row=el('div',undefined,'cover-compare');for(const [src,label]of [[coverURL(item.before.archive.cover),'原封面'],[entries.find(e=>e.aid===item.aid).coverChoice.url,'新封面 · '+item.coverChoice.label]]){const figure=el('div'),img=el('img');img.src=src;img.referrerPolicy='no-referrer';img.className='edit-cover';img.alt=label;figure.append(el('p',label),img);row.append(figure);}previewBox.append(row);}
         save.disabled=false;check.disabled=false;notice.textContent='请核对下方全部变更，再点击“确认保存预览中的修改”。预览后服务器数据变化将标记冲突。';
       }catch(error){invalidate();notice.textContent=error.message;}},content);previewBox=el('div');content.append(previewBox);
     }
@@ -1404,6 +1543,7 @@
     for(const info of infos){const label=el('label'),input=el('input');input.type='checkbox';let valid=true;try{manuscriptIdentity(info);}catch(_){valid=false;}input.checked=valid&&infos.length===1;input.disabled=!valid;input.dataset.unavailable=String(!valid);label.append(input,document.createTextNode(info.title+' · '+info.state+(valid?'':' · 等待稿件ID，不能编辑')));content.append(label);choices.push({info,input,valid});}
     const loadSelected=()=>work(async()=>{const selected=choices.filter(c=>c.valid&&c.input.checked).map(c=>c.info);assert(selected.length,'请先选择稿件');notice.textContent='正在读取最新稿件信息…';session=await manuscriptEditor.prepare(selected);renderEditor();});
     button('读取所选稿件',loadSelected,content);
+    if(infos.length>1){button('全选稿件',()=>{for(const c of choices)if(c.valid)c.input.checked=true;},content);button('清空稿件选择',()=>choices.forEach(c=>c.input.checked=false),content);button('读取所选并批量生成标签',loadSelected,content);}
     renderBusy();
     if(infos.length===1&&choices[0].valid)void loadSelected();
   }
@@ -1608,9 +1748,12 @@
     if(!root)return;const area=root.querySelector('.tasks-view');area.replaceChildren();
     button('投稿合集管理…',openCollectionManager,area).disabled=active;
     button('历史投稿批量编辑…',()=>openManuscriptEditor(plan?.published||[]),area).disabled=active||!plan?.published?.length;
+    button('批量生成标签…',()=>openManuscriptEditor(plan?.published||[]),area).disabled=active||!plan?.published?.length;
+    const tagKeys=Object.keys(ledger.tasks).filter(k=>ledger.tasks[k].approvedTags?.length&&ledger.tasks[k].tagUpdate?.state!=='verified');
+    button('补写已确认标签',()=>run(()=>applySavedTags(tagKeys),'处理已确认的投稿标签'),area).disabled=active||invalid||!tagKeys.length;
     const tasks=Object.values(ledger.tasks).filter(t=>t.clip&&Number(t.attempts)>0).sort((a,b)=>(b.updated||0)-(a.updated||0));
     if(!tasks.length){area.append(el('div','本地暂无提交任务。服务器已有内容会在回放计划中拦下。','empty'));return;}
-    for(const t of tasks){const card=el('div',undefined,'task');card.append(el('strong',t.clip.title),publicationBadge(LABEL[t.state]||t.state,t.publications||[],statusTone(t.state)),el('small',`${stamp(t.clip.start)} → ${stamp(t.clip.end)}`));if(t.message)card.append(el('p',t.message,'note'));if(t.avid)button('继续编辑稿件',()=>openManuscriptEditor([{avid:t.avid,title:t.clip.title,state:LABEL[t.state]}]),card);if(t.avid)link('查看视频（转码审核后可播放）','https://www.bilibili.com/video/av'+encodeURIComponent(t.avid),card);link('创作中心','https://member.bilibili.com/platform/upload-manager/article',card);if(['rejected','remote_failed','duplicate'].includes(t.state))button('重置为待投稿',()=>run(()=>resetFailed([t.clip.key]),'按初始检查及本地记录重置失败任务。'),card,'reset-task').disabled=active||invalid;area.append(card);}
+    for(const t of tasks){const card=el('div',undefined,'task');card.append(el('strong',t.clip.title),publicationBadge(LABEL[t.state]||t.state,t.publications||[],statusTone(t.state)),el('small',`${stamp(t.clip.start)} → ${stamp(t.clip.end)}`));if(t.message)card.append(el('p',t.message,'note'));if(t.approvedTags?.length)card.append(el('p',tagUpdateText(t),'note'));if(t.avid)button('继续编辑稿件',()=>openManuscriptEditor([{avid:t.avid,title:t.clip.title,state:LABEL[t.state]}]),card);if(t.avid)link('查看视频（转码审核后可播放）','https://www.bilibili.com/video/av'+encodeURIComponent(t.avid),card);link('创作中心','https://member.bilibili.com/platform/upload-manager/article',card);if(['rejected','remote_failed','duplicate'].includes(t.state))button('重置为待投稿',()=>run(()=>resetFailed([t.clip.key]),'按初始检查及本地记录重置失败任务。'),card,'reset-task').disabled=active||invalid;area.append(card);}
   }
   function renderLogs(){if(!root)return;const area=root.querySelector('.log-lines');if(!area)return;area.replaceChildren();if(!logs.length)area.append(el('p','尚无操作记录。','muted'));for(const log of logs.slice().reverse())area.append(el('div',`${log.at}  ${log.text}`,'log '+log.level));}
   function render(){if(!root)return;renderPlan();renderStats();renderTasks();renderLogs();setTab(tab);}
@@ -1748,13 +1891,18 @@
     transportSelect.value=env.transport();transportSelect.onchange=()=>{if(running)return;GM_setValue('request-mode-v1',transportSelect.value);requestHint.textContent=transportSelect.value==='page-fetch'?'F12 → Network → Fetch/XHR，筛选 AnchorPublishVideoSlice；不会自动切换请求方式。':'扩展后台HTTP请求，页面Network可能看不到。可在下方查看脱敏记录。';};
     const requestHint=el('span',transportSelect.value==='page-fetch'?'F12 → Network → Fetch/XHR，筛选 AnchorPublishVideoSlice。':'扩展后台HTTP请求，页面Network可能看不到。','note');transportLabel.append(transportSelect);transportLine.append(transportLabel,requestHint);body.append(transportLine);const interval=intervalControl(()=>update());transportLine.append(interval.label,el('small','扫描中的streams和实际publish前使用此间隔；投稿前不再读取streams。','note'));
     const list=el('div',undefined,'review-list');body.append(list);
-    const close=()=>{if(running){stopRequested=true;engine.stop();queueMessage.textContent='正在停止后续片段；当前请求结束后可关闭，已发出的请求不能撤销。';return;}closed=true;disposeZoom();engine.endReview(session);reviewRefresh=null;reviewRequests=null;reviewRefreshedCover=null;for(const e of entries)e.generation++;reviewLayer?.remove();reviewLayer=null;cancelReview=null;renderBusy();};cancelReview=()=>{if(started){stopRequested=true;engine.stop();queueMessage.textContent='已离开回放页，停止后续提交；本窗口保留标题和封面，请返回回放页后继续。';return;}close();};
+    const close=()=>{if(running){stopRequested=true;engine.stop();manuscriptEditor.stop();queueMessage.textContent='正在停止后续片段；当前请求结束后可关闭，已发出的请求不能撤销。';return;}closed=true;disposeZoom();engine.endReview(session);reviewRefresh=null;reviewRequests=null;reviewRefreshedCover=null;for(const e of entries)e.generation++;reviewLayer?.remove();reviewLayer=null;cancelReview=null;renderBusy();};cancelReview=()=>{if(started){stopRequested=true;engine.stop();manuscriptEditor.stop();queueMessage.textContent='已离开回放页，停止后续提交；本窗口保留标题和封面，请返回回放页后继续。';return;}close();};
     const queueMessage=el('p','已在打开本窗口前完成投稿去重和编号核对；提交复用录像范围与核对结果，不重复扫描，失败不自动重试。','queue-message');queueMessage.setAttribute('role','status');body.append(queueMessage);
     const requestDetails=el('details'),requestSummary=el('summary','请求记录（HTTP；不含Cookie/CSRF）'),requestLog=el('pre');requestLog.className='request-log';requestDetails.append(requestSummary,requestLog);body.append(requestDetails);
     reviewRequests=()=>{requestLog.textContent=[...new Set([...engine.events.filter(e=>e.route==='publish').slice(-24),...engine.events.slice(-16)])].sort((a,b)=>engine.events.indexOf(a)-engine.events.indexOf(b)).map(e=>`${new Date(e.at).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})} ${e.method||''} ${e.route||''} [${e.transport||env.transport()}] ${e.phase==='start'?'开始请求':e.http!==undefined?'HTTP '+e.http+(e.code!==undefined?' / code '+e.code:'')+(Number.isFinite(e.elapsedMs)?' / '+e.elapsedMs+'ms':''):''}${e.message?' · '+e.message:''}${e.error?' · '+e.error:''}${e.traceId?' · trace '+e.traceId:''}`).join('\n');};reviewRequests();
     const actions=el('div',undefined,'dialog-actions');const closeButton=button('取消',close,actions);
-    const stopButton=button('停止后续',()=>{stopRequested=true;engine.stop();queueMessage.textContent='已请求停止后续片段，正在发出的请求不能撤销。';},actions);stopButton.hidden=true;
+    const stopButton=button('停止后续',()=>{stopRequested=true;engine.stop();manuscriptEditor.stop();queueMessage.textContent='已请求停止后续片段，正在发出的请求不能撤销。';},actions);stopButton.hidden=true;
     const checkButton=button('刷新投稿状态',()=>execute([],true),actions);
+    const tagsButton=button('补写已确认标签',async()=>{
+      if(running||active||closed)return;running=true;stopRequested=false;active=true;update();renderBusy();
+      try{const results=await manuscriptEditor.applyPublicationTags(entries.map(e=>e.clip.key),{shouldStop:()=>stopRequested||closed||!inRoute()});queueMessage.textContent=`标签处理：${results.filter(r=>r.state==='verified').length} 份已回读确认。无稿件ID的先刷新投稿状态；失败项可手动再次核对。`;}
+      catch(error){queueMessage.textContent=error.message;}finally{running=false;active=false;render();renderBusy();update();}
+    },actions);
     const submit=button('确认并开始投稿',()=>execute(entries.filter(e=>e.queueState==='pending')),actions,'primary danger');submit.disabled=true;body.append(actions);
     function taskState(entry){return ledger.tasks[entry.clip.key]?.state;}
     function status(entry){
@@ -1766,23 +1914,27 @@
       const locked=running||entry.queueState==='done'||entry.queueState==='unknown';
       entry.titleInput.disabled=locked;entry.restore.disabled=locked;entry.random.disabled=locked||entry.pending;entry.defaultButton.disabled=locked;entry.refresh.disabled=locked||entry.pending||entry.choice.source!=='random'||!Number.isInteger(entry.choice.ts);
       entry.edit.hidden=!t?.avid;entry.edit.disabled=running;
+      entry.tagsUI?.disable(locked);if(entry.tagResult)entry.tagResult.textContent=tagUpdateText(t);
       entry.retry.hidden=!['failed','unknown'].includes(entry.queueState);
       entry.retry.textContent=entry.queueState==='unknown'?'核对投稿结果':'发布此段';entry.retry.disabled=running||(entry.queueState!=='unknown'&&(entry.pending||entry.savePending||entry.saveError||entry.needsChoice||!entry.imageLoaded||entry.titleInput.getAttribute('aria-invalid')==='true'));
     }
     async function execute(targets,checkOnly=false){
       if(closed||running||active||invalid||plan!==snapshot||!inRoute())return;
       const checked=update();if(!checkOnly&&(!targets.length||targets.some(e=>e.pending||e.savePending||e.saveError||e.needsChoice||!e.imageLoaded||checked.errors[e.clip.key])))return;
-      const frozen=targets.map(entry=>({entry,title:checked.titles[entry.clip.key],cover:{...entry.choice}}));
+      const frozen=targets.map(entry=>({entry,title:checked.titles[entry.clip.key],cover:{...entry.choice},tags:entry.tagsUI.values()}));
       running=true;stopRequested=false;started=started||!checkOnly;batchActive=!checkOnly;active=true;renderBusy();update();
       try{
         if(checkOnly){await engine.reconcile();for(const e of entries)status(e);queueMessage.textContent='已核对最新状态；结果不明的片段仍禁止重发。';return;}
-        for(const {entry,title,cover}of frozen){
+        for(const {entry,title,cover,tags}of frozen){
           if(stopRequested||closed)break;
           entry.result.textContent='等待提交…';entry.result.className='queue-result tone-blue';queueMessage.textContent=`正在处理第 ${entries.indexOf(entry)+1}/${entries.length} 段：${title}`;
           try{
             if(['rejected','remote_failed'].includes(taskState(entry)))await engine.allowRetry([entry.clip.key]);
             if(stopRequested||closed||!inRoute())break;
-            await engine.publish([entry.clip.key],snapshot.token,{[entry.clip.key]:cover},{[entry.clip.key]:title});
+            await engine.publish([entry.clip.key],snapshot.token,{[entry.clip.key]:cover},{[entry.clip.key]:title},{[entry.clip.key]:tags});
+            if(ledger.tasks[entry.clip.key]?.avid&&tags.length&&!stopRequested){
+              try{await manuscriptEditor.applyPublicationTags([entry.clip.key],{shouldStop:()=>stopRequested||closed||!inRoute()});}catch(error){addLog('标签未完成：'+error.message,'error');}
+            }
             if(engine.stopped)stopRequested=true;status(entry);
             if(!stopRequested&&entry.queueState==='pending'){entry.queueState='failed';entry.result.textContent='本段未提交，请单独点击发布。';}
           }catch(error){
@@ -1800,7 +1952,7 @@
       if(closed)return;const drafts=Object.fromEntries(entries.map(e=>[e.clip.key,e.titleInput.value])),checked=validateTitleDrafts(clips,drafts,(snapshot.published||[]).filter(p=>!entries.some(e=>e.queueState==='done'&&ledger.tasks[e.clip.key]?.sliceId===p.sliceId)));
       for(const e of entries){const error=checked.errors[e.clip.key]||'';e.titleError.textContent=error;e.titleInput.setAttribute('aria-invalid',String(!!error));e.titleCount.textContent=`${e.titleInput.value.trim().length}/80`;const img=e.imageBox.querySelector('img');if(img)img.alt=(checked.titles[e.clip.key]||e.clip.title)+' 投稿封面';}
       const ready=entries.filter(e=>!e.pending&&!e.savePending&&!e.saveError&&!e.needsChoice&&e.imageLoaded).length,invalidTitles=Object.keys(checked.errors).length;progress.textContent=`封面已就绪 ${ready}/${clips.length}${invalidTitles?' · '+invalidTitles+' 个标题待修改':''}`;
-      const pending=entries.filter(e=>e.queueState==='pending');submit.textContent=started?'继续发布未处理片段':'确认并开始投稿';submit.disabled=!pending.length||pending.some(e=>e.pending||e.savePending||e.saveError||e.needsChoice||!e.imageLoaded||checked.errors[e.clip.key])||running||active||invalid||plan!==snapshot;for(const b of timingButtons)b.disabled=running||started;checkButton.disabled=running;transportSelect.disabled=running;interval.input.disabled=running;closeButton.textContent=running?'停止后再关闭':started?'关闭窗口':'取消';stopButton.hidden=!running;for(const e of entries)status(e);return checked;
+      const pending=entries.filter(e=>e.queueState==='pending');submit.textContent=started?'继续发布未处理片段':'确认并开始投稿';submit.disabled=!pending.length||pending.some(e=>e.pending||e.savePending||e.saveError||e.needsChoice||!e.imageLoaded||checked.errors[e.clip.key])||running||active||invalid||plan!==snapshot;for(const b of timingButtons)b.disabled=running||started;checkButton.disabled=running;tagsButton.disabled=running||!entries.some(e=>ledger.tasks[e.clip.key]?.approvedTags?.length&&ledger.tasks[e.clip.key]?.tagUpdate?.state!=='verified');transportSelect.disabled=running;interval.input.disabled=running;closeButton.textContent=running?'停止后再关闭':started?'关闭窗口':'取消';stopButton.hidden=!running;for(const e of entries)status(e);return checked;
     }
     function showImage(entry){
       const version=++entry.imageVersion;entry.imageLoaded=false;const img=el('img');img.className='cover-preview';img.tabIndex=0;img.title='悬停或聚焦放大查看封面';img.alt=entry.clip.title+' 投稿封面';img.referrerPolicy='no-referrer';
@@ -1839,9 +1991,10 @@
       info.append(titleLine,titleInput,titleError,el('small',`${stamp(clip.start)} → ${stamp(clip.end)} · ${duration(clip.end-clip.start)}`));
       const buttons=el('div',undefined,'cover-actions'),status=el('div','等待随机读取关键帧','cover-message');
       const entry={clip:{...clip},previewRecoveryAttempted:false,saveVersion:0,savePending:false,saveError:false,queueState:'pending',restore,imageBox,status,titleInput,titleError,titleCount,choice:{source:'default',url:clip.defaultCover||clip.cover,ts:null},pending:false,needsChoice:true,imageLoaded:false,imageVersion:0,generation:0,manual:false,lastTimestamp:undefined};
-      entry.random=button('随机一帧',()=>randomize(entry,true),buttons);entry.refresh=button('按原时间取图',()=>randomize(entry,true,entry.choice.ts),buttons);entry.defaultButton=button('默认封面',()=>useDefault(entry),buttons);entry.retry=button('发布此段',()=>execute(entry.queueState==='unknown'?[]:[entry],entry.queueState==='unknown'),buttons,'retry-publish');entry.retry.hidden=true;entry.edit=button('继续编辑稿件',()=>{const t=ledger.tasks[clip.key];if(!t?.avid)return;close();openManuscriptEditor([{avid:t.avid,title:t.clip.title,state:LABEL[t.state]}]);},buttons);entry.edit.hidden=true;entry.result=el('div','待确认发布','queue-result');info.append(buttons,status,entry.result);item.append(imageBox,info);list.append(item);entries.push(entry);showImage(entry);
+      entry.random=button('随机一帧',()=>randomize(entry,true),buttons);entry.refresh=button('按原时间取图',()=>randomize(entry,true,entry.choice.ts),buttons);entry.defaultButton=button('默认封面',()=>useDefault(entry),buttons);entry.retry=button('发布此段',()=>execute(entry.queueState==='unknown'?[]:[entry],entry.queueState==='unknown'),buttons,'retry-publish');entry.retry.hidden=true;entry.edit=button('继续编辑稿件',()=>{const t=ledger.tasks[clip.key];if(!t?.avid)return;close();openManuscriptEditor([{avid:t.avid,title:t.clip.title,state:LABEL[t.state]}]);},buttons);entry.edit.hidden=true;entry.result=el('div','待确认发布','queue-result');entry.tagResult=el('div','','note');info.append(buttons,status,entry.result,entry.tagResult);entry.tagsUI=tagChooser(info,{label:clip.title,title:()=>titleInput.value,topic:clip.topic||''},()=>update());item.append(imageBox,info);list.append(item);entries.push(entry);showImage(entry);
     }
-    dialog.append(body);dialog.oncancel=event=>{event.preventDefault();close();};reviewLayer=el('div');reviewLayer.id='bcr-review';const modalRoot=reviewLayer.attachShadow({mode:'open'});modalRoot.append(root.querySelector('style').cloneNode(true),dialog);document.body.append(reviewLayer);dialog.showModal();
+    body.append(el('p','已选标签会随任务保存。取得稿件ID后补写；如仍在处理，请刷新投稿状态，再点“补写已确认标签”。此操作不会重新投稿视频。','note'));
+    dialog.append(body);dialog.oncancel=event=>{event.preventDefault();close();};reviewLayer=el('div');reviewLayer.id='bcr-review';const modalRoot=reviewLayer.attachShadow({mode:'open'}),tagStyle=el('style');tagStyle.textContent='.tag-suggestions{background:#edf5fa;border-radius:6px;padding:8px;margin-top:8px}.tag-suggestions label{display:inline-flex;gap:4px;margin:4px 10px 4px 0}.tag-suggestions input[type=checkbox]{width:auto;margin:0}.tag-suggestions small{display:block}.tag-suggestions button{font-size:11px;padding:4px 6px}';modalRoot.append(root.querySelector('style').cloneNode(true),tagStyle,dialog);document.body.append(reviewLayer);dialog.showModal();
     reviewRefreshedCover=(key,choice)=>{const entry=entries.find(e=>e.clip.key===key);if(closed||!entry)return;entry.generation++;entry.choice={...choice};entry.lastTimestamp=choice.ts;entry.previewRecoveryAttempted=true;entry.needsChoice=false;entry.status.classList.remove('error');entry.status.textContent='已按原时间重新取图 · '+stamp(choice.ts)+' 附近';showImage(entry);};
     reviewRefresh=()=>{if(!closed)for(const e of entries)status(e);};
     // Restore the saved timestamp with a fresh API read; never trust an expired image URL.
@@ -1880,7 +2033,7 @@
     const progress=el('div',undefined,'progress-box idle');progress.append(el('div','等待扫描','progress-label'),el('progress'));progress.querySelector('progress').value=0;body.append(progress,el('div','扫描与预览不会投稿。','message'));
     const tabs=el('div',undefined,'tabs');tabs.setAttribute('role','tablist');for(const [key,text]of [['plan','回放计划'],['tasks','任务记录'],['logs','运行日志']]){const b=button(text,()=>setTab(key),tabs);b.dataset.tab=key;b.setAttribute('role','tab');b.setAttribute('aria-selected',String(key===tab));}body.append(tabs);
     const workspace=el('div',undefined,'workspace'),planView=el('div',undefined,'plan-view'),filters=el('div',undefined,'filters');const search=el('input');search.type='text';search.className='search';search.placeholder='搜索直播主题或开播日期';search.setAttribute('aria-label','搜索回放');search.oninput=()=>{filterText=search.value;renderPlan();};filters.append(search);
-    const select=el('select');select.className='filter-state';select.setAttribute('aria-label','筛选片段状态');for(const [value,text]of [['all','全部场次'],['ready','可确认场次'],['blocked','已拦下场次']]){const o=el('option',text);o.value=value;select.append(o);}select.onchange=()=>{filterState=select.value;renderPlan();};filters.append(select);planView.append(filters,el('div',undefined,'list'));workspace.append(planView,el('div',undefined,'tasks-view'));const logsView=el('div',undefined,'logs-view');const logActions=el('div');button('导出诊断',()=>run(async()=>{const account=engine.scannedAccount();download('bili-replay-diagnostics.json',{version:'0.8.1',exportedAt:new Date().toISOString(),plan,ledger:await env.read(account),requests:engine.events,logs});message('诊断已导出，不包含Cookie、CSRF或视频流签名。');}),logActions);logsView.append(logActions,el('div',undefined,'log-lines'));workspace.append(logsView);body.append(workspace);
+    const select=el('select');select.className='filter-state';select.setAttribute('aria-label','筛选片段状态');for(const [value,text]of [['all','全部场次'],['ready','可确认场次'],['blocked','已拦下场次']]){const o=el('option',text);o.value=value;select.append(o);}select.onchange=()=>{filterState=select.value;renderPlan();};filters.append(select);planView.append(filters,el('div',undefined,'list'));workspace.append(planView,el('div',undefined,'tasks-view'));const logsView=el('div',undefined,'logs-view');const logActions=el('div');button('导出诊断',()=>run(async()=>{const account=engine.scannedAccount();download('bili-replay-diagnostics.json',{version:'0.9.0',exportedAt:new Date().toISOString(),plan,ledger:await env.read(account),requests:engine.events,logs});message('诊断已导出，不包含Cookie、CSRF或视频流签名。');}),logActions);logsView.append(logActions,el('div',undefined,'log-lines'));workspace.append(logsView);body.append(workspace);
     const foot=el('div',undefined,'foot');foot.append(el('span','已选 0 段','selection'));button('复核失败',()=>run(retry,'复核失败任务'),foot).dataset.work='1';button('停止队列',()=>{engine.stop();message('已请求停止。已发出的请求仍由B站继续处理。');addLog('用户请求停止队列。');},foot,'stop');button('确认投稿…',review,foot,'primary publish-main');body.append(foot);panel.append(body);root.append(panel);
     let drag=null;
     head.onpointerdown=e=>{if(e.button!==0||e.target.closest('button'))return;const r=host.getBoundingClientRect();drag={x:e.clientX,y:e.clientY,left:r.left,top:r.top};head.setPointerCapture(e.pointerId);e.preventDefault();};
@@ -1948,7 +2101,7 @@
     binding.shadow.querySelector('.card')?.remove();const box=el('div',undefined,'card'),line=el('div',undefined,'line');
     if(!pub){line.append(el('span',invalid||active?'正在核对投稿记录':'投稿记录未能唯一识别','state tone-blue'));box.append(line,el('div','按投稿标题、投稿时间和成片时长识别，请刷新扫描；不会套用直播场次的匹配规则。','detail'));binding.shadow.append(box);return;}
     line.append(publicationBadge(pub.state,[pub],statusTone(pub.state)));link(pub.direct?'查看视频':'创作中心',publicationInfo({avid:pub.avid,bvid:pub.bvid}).href,line);
-    button('编辑稿件',()=>openManuscriptEditor([pub]),line).disabled=active||!pub.direct;box.append(line);
+    button('编辑稿件',()=>openManuscriptEditor([pub]),line).disabled=active||!pub.direct;button('随机封面 / 标签…',()=>openManuscriptEditor([pub]),line).disabled=active||!pub.direct;box.append(line);
     if(Number.isFinite(pub.start)&&Number.isFinite(pub.end))box.append(el('div',`切片 ${stamp(pub.start)} → ${stamp(pub.end)}`,'detail'));
     const origin=pub.origin||reversePublication(pub,plan?.sessions||[]);
     if(origin.kind==='matched'){
@@ -2005,7 +2158,7 @@
       bar.append(el('span',`已选 ${chosen.size} 段`));button('批量投稿…',()=>{if(currentListMode(list)==='replays')review();},bar,'primary').disabled=active||invalid||!chosen.size;
       button('选择本页可投稿',()=>{if(currentListMode(list)!=='replays')return;for(const card of cards){const s=plan&&matchSession(plan.sessions,card.querySelector('.info .title')?.getAttribute('title')||card.querySelector('.info .title')?.textContent||'',card.querySelector('.info .date')?.textContent.trim());if(s)for(const c of plan.clips.filter(c=>c.liveKey===s.liveKey&&!c.blocked))chosen.add(c.key);}render();},bar).disabled=active||invalid||!plan;
       button('清空选择',()=>{chosen.clear();render();},bar).disabled=active||!chosen.size;
-    }else {bar.append(el('span','历史投稿'));button('批量编辑稿件…',()=>openManuscriptEditor(plan?.published||[]),bar).disabled=active||invalid||!plan?.published?.length;}
+    }else {bar.append(el('span','历史投稿'));button('批量编辑稿件…',()=>openManuscriptEditor(plan?.published||[]),bar).disabled=active||invalid||!plan?.published?.length;button('批量生成标签…',()=>openManuscriptEditor(plan?.published||[]),bar).disabled=active||invalid||!plan?.published?.length;}
     button('投稿合集管理…',openCollectionManager,bar).disabled=active;
     button(active?'正在核对…':'刷新当前页',()=>run(()=>scan(true),'强制刷新当前页。'),bar).disabled=active;button('详细面板',openDetails,bar);if(batchActive)button('停止队列',()=>engine.stop(),bar);
     const freshness=plan?`当前页扫描 ${stamp(plan.created)} · 投稿检查 ${stamp(plan.publicationCheckedAt||plan.created)}${invalid?' · 正在核对 / 暂不可提交':''}`:'等待当前页列表加载';

@@ -29,6 +29,41 @@
     btn('生成修改前后预览').click();check(ui().querySelectorAll('pre').length===2,'both before-after previews shown');
     btn('确认保存预览中的修改').click();await wait();check(posts===3&&second.archive.title==='批量标题【候选】','batch confirmation writes each selected manuscript once');
     btn('关闭').click();
+    // Cover/tag review uses generated pixels and fake endpoints only.
+    const mediaCanvas=document.createElement('canvas');mediaCanvas.width=320;mediaCanvas.height=180;mediaCanvas.getContext('2d').fillRect(0,0,320,180);
+    const mediaBlob=await new Promise(resolve=>mediaCanvas.toBlob(resolve,'image/jpeg')),mediaURL=mediaCanvas.toDataURL('image/jpeg');
+    const originalRequest=env.request,originalImage=env.readImage,originalCrop=env.cropImage;let uploads=0,publishCalls=0,lastPublish=null,publishedMedia=[];
+    env.readImage=async()=>mediaBlob;env.cropImage=cropCoverImage;
+    env.request=async(url,p,method)=>{
+      if(url===ROUTES.videoShots)return {http:200,json:{code:0,data:{img_x_len:2,img_y_len:2,img_x_size:160,img_y_size:90,image:['https://i0.hdslb.com/bfs/videoshot/synthetic.jpg'],index:[0,30,60,90]}}};
+      if(url===ROUTES.upload){uploads++;return {http:200,json:{code:0,data:{location:'http://i0.hdslb.com/bfs/live/media-synthetic.jpg'}}};}
+      if(url===ROUTES.publish){publishCalls++;lastPublish={...p};remote.archive.title=p.av_title;return {http:200,json:{code:0,data:{video_slice_id:99}}};}
+      if(url===ROUTES.published)return {http:200,json:{code:0,data:{list:publishedMedia,total:publishedMedia.length}}};
+      const result=await originalRequest(url,p,method);if(url===ROUTES.editManuscript)remote.archive.cover=p.cover;return result;
+    };
+    openManuscriptEditor([{avid:'1',title:'合成稿件',state:'已投稿'}]);await wait();
+    check(ui().querySelectorAll('.tag-suggestions input:checked').length>0,'posted manuscript automatically generates selectable tag suggestions');
+    btn('全部丢弃').click();btn('生成修改前后预览').click();check(ui().querySelector('pre').textContent.includes('→ '+remote.archive.tag),'discarded suggestions leave existing tags intact');
+    btn('随机更新封面').click();await wait();await ui().querySelector('.edit-cover').decode();check(uploads===0&&ui().textContent.includes('低清'),'random published cover previews a cropped sprite without uploading');check(btn('确认保存预览中的修改').disabled,'choosing a different cover invalidates the old preview');
+    btn('保留当前封面').click();check(ui().textContent.includes('保留当前封面')&&uploads===0,'random cover can be discarded before any write');
+    btn('随机更新封面').click();await wait();await ui().querySelector('.edit-cover').decode();btn('生成修改前后预览').click();check(ui().querySelectorAll('.cover-compare img').length===2,'cover review displays old and new images');
+    btn('确认保存预览中的修改').click();await wait();check(uploads===1&&remote.archive.cover.includes('media-synthetic'),'confirmed published cover uploads once and saves via web edit');btn('关闭').click();
+    openManuscriptEditor([{avid:'1',title:'批量一',state:'已投稿'},{avid:'2',title:'批量二',state:'已投稿'}]);btn('全选稿件').click();btn('读取所选并批量生成标签').click();await wait();check(ui().querySelectorAll('.tag-suggestions').length===2,'selected published videos each receive their own generated tag choices');btn('丢弃全部标签建议').click();check(ui().querySelectorAll('.tag-suggestions input:checked').length===0,'batch generated labels can all be discarded');btn('关闭').click();
+    // A new cloud publication cannot carry tags; approved tags survive until avid is ready.
+    location.hash='#/my-room/live-record';const mediaStart=1792760000,mediaKey='900000000000009000';
+    const mediaMade=makeClips({live_key:mediaKey,start_time:mediaStart,end_time:mediaStart+300,live_info:{title:'合成冒险',cover:'https://i0.hdslb.com/bfs/live/default-synthetic.jpg'}},{list:[{start_time:mediaStart,end_time:mediaStart+300}]});
+    engine.verifiedUID='123';engine.rememberPublications('123',[]);engine.snapshot={uid:'123',created:env.now(),token:'media-publication',clips:mediaMade.clips,sessions:[{liveKey:mediaKey,start:mediaStart,end:mediaStart+300,ranges:[[mediaStart,mediaStart+300]],topic:'合成冒险',notes:[],publications:[]}],published:[]};plan=engine.snapshot;invalid=false;chosen.clear();chosen.add(mediaMade.clips[0].key);
+    const originalRandom=engine.randomCover;engine.randomCover=async()=>{throw Error('Synthetic explicit default selection');};await review();await tick();await tick();
+    const reviewUI=()=>reviewLayer.shadowRoot,mediaReviewButton=text=>[...reviewUI().querySelectorAll('button')].find(b=>b.textContent===text);
+    const waitMedia=async()=>{for(let i=0;i<200&&mediaReviewButton('刷新投稿状态').disabled;i++)await tick();check(!mediaReviewButton('刷新投稿状态').disabled,'publication dialog finishes current queue operation');};
+    check(reviewUI().querySelectorAll('.tag-suggestions input').length>0,'unpublished clip shows generated labels before submitting');
+    mediaReviewButton('全部丢弃').click();const keptLabel=reviewUI().querySelector('.tag-suggestions input');keptLabel.checked=true;keptLabel.dispatchEvent(new Event('change'));const retainedLabel=keptLabel.parentElement.textContent;
+    mediaReviewButton('全部使用默认封面').click();reviewUI().querySelector('.cover-preview').src=mediaURL;await reviewUI().querySelector('.cover-preview').decode();mediaReviewButton('确认并开始投稿').click();await waitMedia();
+    check(publishCalls===1&&lastPublish.tag===undefined&&ledger.tasks[mediaMade.clips[0].key].approvedTags.join(',')===retainedLabel,'cloud publish records only the retained tag without inventing a publish tag parameter');
+    check(reviewUI().textContent.includes('等待稿件ID'),'publication displays deferred tag state while archive is processing');
+    publishedMedia=[{slice_id:99,avid:1,av_status:2,av_title:lastPublish.av_title,start_tm:stamp(mediaStart),end_tm:stamp(mediaStart+300)}];mediaReviewButton('刷新投稿状态').click();await waitMedia();mediaReviewButton('补写已确认标签').click();await waitMedia();
+    check(publishCalls===1&&ledger.tasks[mediaMade.clips[0].key].tagUpdate.state==='verified'&&remote.archive.tag.split(',').includes(retainedLabel),'deferred labels merge after archive ID appears without republishing');mediaReviewButton('关闭窗口').click();engine.randomCover=originalRandom;env.request=originalRequest;env.readImage=originalImage;env.cropImage=originalCrop;
+    const manuscriptPosts=posts;
     const start=1792760794,liveKey='900000000000001002',end=start+600,session={liveKey,start,end,topic:'测试场次',ranges:[[start,end]]};
     const made=makeClips({live_key:liveKey,start_time:start,end_time:end,live_info:{title:'测试场次',cover:'https://i0.hdslb.com/bfs/live/mock.jpg'}},{list:[{start_time:start,end_time:end}]});
     engine.verifiedUID='123';engine.rememberPublications('123',[]);engine.snapshot={uid:'123',created:env.now(),token:'timing-test',clips:made.clips,sessions:[session],published:[]};
@@ -52,7 +87,7 @@
     const confirm=t().querySelector('input[type=checkbox]');confirm.checked=true;confirm.dispatchEvent(new Event('change'));input('专题主题').value='通过关卡';tb('拆出片段').click();check(t().querySelectorAll('.segment').length===4,'danmaku window split into before-topic-after');check([...t().querySelectorAll('.topic')].some(i=>i.value==='通过关卡'),'highlight topic applied');
     check(t().querySelector('.bar button').title.includes('2 条'),'dense markers grouped by minute');t().querySelector('.bar button').click();check(t().textContent.includes('00:02:00'),'minute filter visible');
     input('搜索用户或弹幕').value='测试用户';input('搜索用户或弹幕').dispatchEvent(new Event('input'));check(t().querySelectorAll('td').length===4,'user search filters list');
-    tb('应用分段并重新确认投稿').click();for(let i=0;i<20&&!applied;i++)await tick();check(applied?.keys.length===4&&!timingLayer,'apply closes editor with revised draft');check(posts===3,'cut editor performs no publication or manuscript writes');
+    tb('应用分段并重新确认投稿').click();for(let i=0;i<20&&!applied;i++)await tick();check(applied?.keys.length===4&&!timingLayer,'apply closes editor with revised draft');check(posts===manuscriptPosts,'cut editor performs no publication or manuscript writes');
     const longEnd=start+CHUNK*2+600,longSession={...session,end:longEnd,ranges:[[start,longEnd]]},longMade=makeClips({live_key:liveKey,start_time:start,end_time:longEnd,live_info:{title:'满长片段',cover:'https://i0.hdslb.com/bfs/live/mock.jpg'}},{list:[{start_time:start,end_time:longEnd}]});
     engine.snapshot={uid:'123',created:env.now(),token:'full-length',clips:longMade.clips,sessions:[longSession],published:[]};timingEditor(engine.snapshot,liveKey,longMade.clips.map(c=>c.key),()=>{});
     handle=t().querySelector('.boundary[data-index="0"][data-field="end"]');rect=t().querySelector('.cut-axis').getBoundingClientRect();handle.dispatchEvent(new PointerEvent('pointerdown',{pointerId:80,button:0}));handle.dispatchEvent(new PointerEvent('pointermove',{pointerId:80,clientX:rect.left+(CHUNK+60)/(longEnd-start)*rect.width}));handle.dispatchEvent(new PointerEvent('pointerup',{pointerId:80}));
@@ -76,7 +111,7 @@
     hoverZoom(frameThumb);window.dispatchEvent(new Event('resize'));check(zoomPanel().hidden,'resize dismisses enlargement');
     // Cover images use the same viewer inside a clipped review-list container.
     const coverBox=el('div',undefined,'review-list'),coverThumb=el('img');coverBox.style.cssText='height:90px;overflow:auto';coverThumb.className='cover-preview';coverThumb.tabIndex=0;coverThumb.alt='合成投稿封面';coverThumb.src=syntheticImage;coverThumb.style.width='160px';coverBox.append(coverThumb);t().querySelector('dialog').append(coverBox);await coverThumb.decode();
-    const delayed=el('img');delayed.className='cover-preview';delayed.tabIndex=0;coverBox.append(delayed);delayed.focus();delayed.src=syntheticImage;await delayed.decode();await tick();check(!zoomPanel().hidden&&zoomPanel().querySelector('img').src===delayed.src,'focused image opens enlargement when loading finishes');delayed.remove();await tick();
+    const delayed=el('img');delayed.className='cover-preview';delayed.tabIndex=0;coverBox.append(delayed);delayed.focus({preventScroll:true});delayed.src=syntheticImage;await delayed.decode();await tick();check(!zoomPanel().hidden&&zoomPanel().querySelector('img').src===delayed.src,'focused image opens enlargement when loading finishes');delayed.remove();await tick();
     hoverZoom(coverThumb);check(!zoomPanel().hidden&&zoomPanel().querySelector('img').alt==='合成投稿封面','confirmation cover uses shared enlargement without scroll clipping');
     hoverZoom(frameThumb);check(zoomPanel().querySelector('img').alt===frameThumb.alt&&t().querySelectorAll('.frame-zoom').length===1,'rapid hover switches image without duplicate overlays');
     frameThumb.blur();frameThumb.dispatchEvent(new MouseEvent('mouseout',{bubbles:true}));await new Promise(r=>setTimeout(r,180));check(zoomPanel().hidden,'leaving thumbnail dismisses enlargement');
