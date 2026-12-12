@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.13.0
+// @version      0.13.1
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -2269,6 +2269,12 @@
       mark{border-radius:3px;padding:1px 2px;background:#ffe28c;color:#592d00}
       .keyword-tools{padding:12px;background:#fff;border:1px solid #dce5ee;border-radius:10px}
       .keyword-tools input[type=number]{width:85px}.keyword-tools label{white-space:nowrap}
+      .cut-offsets{display:flex;flex-wrap:wrap;gap:8px 16px;max-width:100%;padding:8px 12px;border:1px solid #b6ccdf;border-radius:9px;background:#f7fafd}
+      .cut-offsets>div,.cut-offsets label{display:flex;align-items:center;gap:6px}
+      .cut-offsets label{cursor:pointer}
+      .cut-offsets .inactive{color:#8490a0;filter:grayscale(1)}
+      .cut-offsets .inactive input{opacity:.7}
+      .cut-offsets input:disabled{background:#e9edf2;border-color:#d3dae3;color:#647181;cursor:not-allowed}
     `;
     const frameCache=new Map(),requests=new Map(),span=session.end-session.start;
     let version=0,frameTimer,stripTimer,stripVersion=0,activeRead=false,pending=null;
@@ -2382,14 +2388,23 @@
     keywordLine.classList.add('keyword-tools');
     keywordLine.append(el('strong','关键弹幕切片'),keywords);
     const first=el('input'),second=el('input'),twice=el('input');
+    const offsetsBox=el('div',undefined,'cut-offsets');
+    offsetsBox.setAttribute('role','group');offsetsBox.setAttribute('aria-label','切分时间偏移');
+    keywordLine.append(offsetsBox);
     twice.type='checkbox';twice.setAttribute('aria-label','第二次切分');
     for(const [field,name,value] of [[first,'第一次偏移（秒）',0],[second,'第二次偏移（秒）',30]]){
-      const label=el('label',name);
+      const row=el('div');
       field.type='number';field.step='1';field.value=value;field.setAttribute('aria-label',name);
-      if(field===second){label.prepend(twice);field.disabled=true;}
-      label.append(field);keywordLine.append(label);
+      if(field===second){
+        const label=el('label',name);label.prepend(twice);row.append(label);
+        twice.onchange=()=>{
+          second.disabled=!twice.checked;
+          row.classList.toggle('inactive',second.disabled);
+        };
+        twice.onchange();
+      }else row.append(el('span',name));
+      row.append(field);offsetsBox.append(row);
     }
-    twice.onchange=()=>{second.disabled=!twice.checked;};
     keywords.oninput=()=>{minute=null;page=0;search.value='';drawDanmaku();};
     function divide(useWindow){
       try{

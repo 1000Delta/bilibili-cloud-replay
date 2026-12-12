@@ -118,6 +118,8 @@
     "all cut cards initially selected",
     "keyword input filters immediately and highlights safe text",
     "one keyword cut by default",
+    "offsets share a border and the inactive second row is gray",
+    "enabling the second cut restores the whole row",
     "two signed offsets use the same danmaku timestamp",
     "keyword windows merge across all minutes and ignore the search field",
     "two keyword hits split at both timestamps",

@@ -169,7 +169,10 @@
     keyword.value='通关';keyword.dispatchEvent(new Event('input'));
     check(t().querySelectorAll('td').length===4&&t().querySelector('mark').textContent==='通关'&&!t().querySelector('td img'),'keyword input filters immediately and highlights safe text');
     check(!input('第二次切分').checked&&input('第二次偏移（秒）').disabled,'one keyword cut by default');
+    const offsetsBox=input('第一次偏移（秒）').closest('.cut-offsets'),secondRow=input('第二次偏移（秒）').parentElement;
+    check(offsetsBox.contains(secondRow)&&getComputedStyle(offsetsBox).borderTopStyle==='solid'&&getComputedStyle(secondRow).filter==='grayscale(1)','offsets share a border and the inactive second row is gray');
     tb('重置本次调整').click();input('第一次偏移（秒）').value='-5';input('第二次切分').click();
+    check(!input('第二次偏移（秒）').disabled&&getComputedStyle(secondRow).filter==='none','enabling the second cut restores the whole row');
     tb('按命中时间切开').click();
     check(input('片段 1 结束时间').value==='00:01:55'&&input('片段 2 结束时间').value==='00:02:30','two signed offsets use the same danmaku timestamp');
     tb('重置本次调整').click();input('第一次偏移（秒）').value='0';input('第二次切分').click();
