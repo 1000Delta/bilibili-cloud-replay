@@ -161,6 +161,14 @@
     input('片段 1 结束时间').value='00:70:00';input('片段 1 结束时间').dispatchEvent(new Event('change'));check(input('片段 1 结束时间').value==='00:04:10','invalid manual clock reverted');
     tb('读取本场弹幕').click();for(let i=0;i<20&&!t().querySelector('td');i++)await tick();
     check(t().querySelectorAll('td').length===8,'time-user-content rows loaded');check(t().textContent.includes('未提供'),'absent username labelled honestly');check(!t().querySelector('img'),'danmaku HTML rendered only as text');check(tb('拆出片段').disabled,'timestamp use requires calibration');
+    const directKeyword=input('弹幕关键词');
+    directKeyword.value='通关';directKeyword.dispatchEvent(new Event('input'));
+    tb('按命中时间切开').click();
+    check(!t().querySelector('.calibrated').checked&&t().querySelectorAll('.cut-band').length===3&&t().querySelector('.boundary.new-cut')?.getAttribute('aria-valuenow')==='120','direct keyword click after loading inserts a visible cut without calibration checkbox');
+    tb('按命中时间切开').click();
+    check(t().querySelector('.keyword-tools .cut-feedback').textContent.includes('已存在')&&t().querySelectorAll('.cut-band').length===3,'repeat cut explains duplicate points beside the button');
+    directKeyword.value='';directKeyword.dispatchEvent(new Event('input'));
+    tb('重置本次调整').click();tb('从中间分成两段').click();
     const confirm=t().querySelector('.calibrated');confirm.checked=true;confirm.dispatchEvent(new Event('change'));input('专题主题').value='通过关卡';tb('拆出片段').click();check(t().querySelectorAll('.segment').length===4,'danmaku window split into before-topic-after');check([...t().querySelectorAll('.topic')].some(i=>i.value==='通过关卡'),'highlight topic applied');
     check(t().querySelector('.bar button').title.includes('2 条'),'dense markers grouped by minute');t().querySelector('.bar button').click();check(t().textContent.includes('00:02:00'),'minute filter visible');
     input('搜索用户或弹幕').value='测试用户';input('搜索用户或弹幕').dispatchEvent(new Event('input'));check(t().querySelectorAll('td').length===4,'user search filters list');

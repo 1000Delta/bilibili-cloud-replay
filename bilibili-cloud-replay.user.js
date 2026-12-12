@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.13.1
+// @version      0.13.2
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -2405,23 +2405,49 @@
       }else row.append(el('span',name));
       row.append(field);offsetsBox.append(row);
     }
+    const cutFeedback=el('div',undefined,'cut-feedback');
+    cutFeedback.setAttribute('role','status');
+    style.textContent+=`
+      .cut-feedback{flex-basis:100%;color:#a13e20;font-weight:600}
+      .cut-feedback:empty{display:none}
+      .cut-axis .boundary.new-cut{background:#c24e12!important;z-index:3}
+      .cut-axis .boundary.first-cut .boundary-time{display:block}
+    `;
     keywords.oninput=()=>{minute=null;page=0;search.value='';drawDanmaku();};
     function divide(useWindow){
       try{
-        assert(confirmed.checked,'请先核对弹幕与录像的时间对应');
+        assert(rows.length,'请先读取本场弹幕或导入 ASS 文件');
         if(useWindow)assert(before.value&&after.value,'请填写前后秒数');
         const offsets=(twice.checked?[first,second]:[first]).map(field=>field.valueAsNumber);
-        const result=keywordCuts(cuts,rows,session,keywords.value,mapping(),useWindow?
+        const shift=mapping();
+        const result=keywordCuts(cuts,rows,session,keywords.value,shift,useWindow?
           {before:Number(before.value),after:Number(after.value),topic:topic.value}:null,offsets);
+        const previous=new Set(cuts.flatMap(c=>[c.start,c.end]));
         cuts=result.cuts;drawCuts();
-        notice.textContent='匹配到 '+result.hits+' 个时间点，当前共 '+cuts.length+' 段。请核对要发布的片段。';
-      }catch(error){notice.textContent=error.message;}
+        const added=[...axis.querySelectorAll('.boundary')].filter(handle=>{
+          const at=cuts[Number(handle.dataset.index)][handle.dataset.field];
+          return !previous.has(at);
+        });
+        for(const handle of added)handle.classList.add('new-cut');
+        const target=added[0]||axis.querySelector('.boundary');
+        target.classList.add('first-cut');
+        const summary='命中 '+result.hits+' 个时间点，新增 '+added.length+' 个切点，共 '+cuts.length+' 段。';
+        hover.textContent=summary+(confirmed.checked?'':'已按 ASS 零点偏移 '+shift+' 秒切分，请核对弹幕与录像时间。');
+        notice.textContent='';
+        target.scrollIntoView({block:'center',inline:'center'});
+      }catch(error){
+        cutFeedback.textContent=error.message;
+        cutFeedback.scrollIntoView({block:'nearest'});
+      }
     }
     button('按命中时间切开',()=>divide(false),keywordLine);
     button('只取命中前后片段',()=>divide(true),keywordLine);
     keywordLine.append(el('small','切点相对弹幕时间，负数提前、正数延后。只取前后片段使用上方时长。','note'));
+    keywordLine.append(cutFeedback);
+    keywordLine.addEventListener('input',()=>{cutFeedback.textContent='';});
     function mapping(){const n=Number(origin.value);assert(origin.value.trim()&&Number.isSafeInteger(n),'时间偏移必须为整数秒');return n;}
     function drawDanmaku(){
+      cutFeedback.textContent='';
       bar.replaceChildren();list.replaceChildren();pager.replaceChildren();let shift;try{shift=mapping();}catch(e){notice.textContent=e.message;return;}
       const terms=keywordTerms(keywords.value);list.scrollTop=0;
       const matches=terms.length?rows.filter(row=>terms.some(term=>row.text.toLowerCase().includes(term))):rows;

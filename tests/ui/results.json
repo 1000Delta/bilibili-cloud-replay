@@ -110,6 +110,8 @@
     "absent username labelled honestly",
     "danmaku HTML rendered only as text",
     "timestamp use requires calibration",
+    "direct keyword click after loading inserts a visible cut without calibration checkbox",
+    "repeat cut explains duplicate points beside the button",
     "danmaku window split into before-topic-after",
     "highlight topic applied",
     "dense markers grouped by minute",
