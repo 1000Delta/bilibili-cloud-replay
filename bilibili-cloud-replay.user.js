@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.14.1
+// @version      0.14.2
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -2402,7 +2402,7 @@
     const heading=el('h3','弹幕与切片 · '+session.topic),intro=el('p',`时间均相对本场开播 ${stamp(session.start)}。手动切片可与已有回放重叠。勾选下方追加选项可同时投稿本场尚可发布的默认回放。编辑时可临时超长，标红片段须拆至 1:59:50 内才能应用；专题段拆分当前段，可删除不需要的前后部分。`,'note');
     const notice=el('p','','notice'),segments=el('div',undefined,'segments'),bar=el('div',undefined,'bar'),hover=el('p','时轴按分钟聚集弹幕，悬停查看摘要，点击筛选该分钟。','note');
     const timeline=el('section',undefined,'timeline-panel'),axisScroll=el('div',undefined,'axis-scroll'),axisCanvas=el('div',undefined,'axis-canvas'),axis=el('div',undefined,'cut-axis');
-    const timelineHeader=el('div',undefined,'timeline-header');timelineHeader.append(el('strong','剪辑时间轴'),el('span','点击时间轴播放 · 拖动三角调整分界 · 灰色区域不参与切片投稿','note'));const zoom=el('select');zoom.setAttribute('aria-label','时间轴缩放');for(const n of [1,2,4,8]){const option=el('option',n+'×');option.value=n;zoom.append(option);}zoom.onchange=()=>{axisCanvas.style.width=(Number(zoom.value)*100)+'%';};timelineHeader.append(zoom);axisCanvas.append(axis,bar);axisScroll.append(axisCanvas);timeline.append(timelineHeader,axisScroll,hover);
+    const timelineHeader=el('div',undefined,'timeline-header');timelineHeader.append(el('strong','剪辑时间轴'),el('span','点击时间轴播放 · 上方 ▼ 起点 · 下方 ▲ 终点 · 灰色区域不参与切片投稿','note'));const zoom=el('select');zoom.setAttribute('aria-label','时间轴缩放');for(const n of [1,2,4,8]){const option=el('option',n+'×');option.value=n;zoom.append(option);}zoom.onchange=()=>{axisCanvas.style.width=(Number(zoom.value)*100)+'%';};timelineHeader.append(zoom);axisCanvas.append(axis,bar);axisScroll.append(axisCanvas);timeline.append(timelineHeader,axisScroll,hover);
     const splitButton=button('手动切分',()=>{
       const enabled=splitButton.getAttribute('aria-pressed')!=='true';
       splitButton.setAttribute('aria-pressed',String(enabled));
@@ -2422,9 +2422,15 @@
       .filmstrip span.gap{background:repeating-linear-gradient(135deg,#cbd7df 0 4px,#e0e7ed 4px 8px)}
       .cut-band{background:linear-gradient(transparent,#081a2da8);border:0;border-block:1px solid hsl(var(--hue) 70% 72%);border-radius:0;color:white;text-shadow:0 1px 3px #001125;padding:32px 0 0;text-indent:8px}
       .cut-mask{position:absolute;top:40px;height:62px;background:rgba(80,86,94,.64);backdrop-filter:grayscale(1);pointer-events:none;z-index:1}
-      .cut-axis .boundary{--marker:#0089b3;position:absolute;top:18px;width:22px;min-width:22px;height:22px;min-height:0;transform:translateX(-50%);margin:0;padding:0;border:0;background:transparent!important;box-shadow:none;overflow:visible;z-index:2;cursor:ew-resize;touch-action:none;user-select:none}
+      .cut-axis .boundary{--marker:#0089b3;position:absolute;top:18px;width:22px;min-width:0;height:22px;min-height:0;transform:translateX(-50%);margin:0;padding:0;border:0;background:transparent!important;box-shadow:none;overflow:visible;z-index:2;cursor:ew-resize;touch-action:none;user-select:none}
       .boundary::before,.boundary::after{content:"";position:absolute;left:50%;transform:translateX(-50%);background:var(--marker);pointer-events:none}
       .boundary::before{bottom:0;width:16px;height:13px;clip-path:polygon(0 0,100% 0,50% 100%)}
+      .cut-axis{height:130px}
+      .cut-axis .boundary[data-field=end]{top:102px}
+      .boundary[data-field=end]::before{top:0;bottom:auto;clip-path:polygon(50% 0,100% 100%,0 100%)}
+      .boundary[data-field=end]::after{top:auto;bottom:100%}
+      .boundary[data-field=end] .boundary-time{bottom:calc(100% + 3px)}
+      .boundary.shared-start::after{display:none}
       .boundary::after{top:100%;width:1px;height:62px;box-shadow:0 0 2px #fff}
       .cut-axis .boundary:is(:hover,:focus,.dragging){--marker:#005a7a;z-index:4}
       .boundary:is(:hover,:focus,.dragging)::before{width:19px;height:16px}
@@ -2719,9 +2725,10 @@
           return !previous.has(at);
         });
         for(const handle of added)handle.classList.add('new-cut');
-        const target=added[0]||axis.querySelector('.boundary');
+        const dividers=added.filter(h=>!h.classList.contains('shared-start'));
+        const target=dividers[0]||axis.querySelector('.boundary');
         target.classList.add('first-cut');
-        const summary='命中 '+result.hits+' 个时间点，新增 '+added.length+' 个切点，共 '+cuts.length+' 段。';
+        const summary='命中 '+result.hits+' 个时间点，新增 '+dividers.length+' 个切点，共 '+cuts.length+' 段。';
         hover.textContent=summary;
         notice.textContent='';
         target.scrollIntoView({block:'center',inline:'center'});
@@ -2782,8 +2789,11 @@
       for(let i=0;i<=8;i++){const tick=el('span',cutClock(length*i/8),'tick');tick.style.left=(i/8*100)+'%';axis.append(tick);}
       cuts.forEach((c,index)=>{const band=el('div',`${String(index+1).padStart(2,'0')} · ${c.topic}`,'cut-band');band.dataset.index=index;band.style.setProperty('--hue',String(195+index%4*18));axis.append(band);});
       for(let i=0;i<=cuts.length;i++)axis.append(el('div',undefined,'cut-mask'));
-      const handles=[];cuts.forEach((c,index)=>{if(!index||cuts[index-1].end!==c.start)handles.push([index,'start']);handles.push([index,'end']);});
-      for(const [index,field]of handles){const limits=boundary(index,field),shared=limits.linked,h=el('button','','boundary');h.type='button';h.setAttribute('role','slider');h.dataset.index=index;h.dataset.field=field;h.setAttribute('aria-label',shared?`片段 ${index+1} 与 ${limits.adjIndex+1} 的分界`:`片段 ${index+1} ${field==='start'?'起点':'终点'}`);h.setAttribute('aria-valuemin',String(limits.min-session.start));h.setAttribute('aria-valuemax',String(limits.max-session.start));const tip=el('span','','boundary-time');h.append(tip);axis.append(h);
+      const handles=cuts.flatMap((_,index)=>[[index,'start'],[index,'end']]);
+      for(const [index,field]of handles){const limits=boundary(index,field),shared=limits.linked,h=el('button','','boundary');h.type='button';h.setAttribute('role','slider');h.dataset.index=index;h.dataset.field=field;h.classList.toggle('shared-start',shared&&field==='start');
+        const name='片段 '+(index+1)+(field==='start'?' 起点':' 终点');
+        h.setAttribute('aria-label',name+(shared?'（与片段 '+(limits.adjIndex+1)+' 联动）':''));
+        h.setAttribute('aria-valuemin',String(limits.min-session.start));h.setAttribute('aria-valuemax',String(limits.max-session.start));const tip=el('span','','boundary-time');h.append(tip);axis.append(h);
         h.onpointerenter=e=>previewFrame(cuts[index][field],e.clientX,e.clientY,true);
         h.onfocus=()=>previewFrame(cuts[index][field],undefined,undefined,true);h.onblur=hideFrame;
         const finish=()=>{drawCuts();axis.querySelector(`[data-index="${index}"][data-field="${field}"]`)?.focus({preventScroll:true});};
@@ -2808,7 +2818,11 @@
       for(const c of cuts)if(c.publish!==false){shade(c.start);from=c.end;}
       shade(session.end);
       for(;index<masks.length;index++)masks[index].hidden=true;
-      for(const h of axis.querySelectorAll('.boundary')){const n=cuts[Number(h.dataset.index)][h.dataset.field];const ratio=(n-session.start)/length;h.style.left=(ratio*100)+'%';h.dataset.edge=ratio<.05?'left':ratio>.95?'right':'';h.setAttribute('aria-valuenow',String(n-session.start));h.setAttribute('aria-valuetext',cutClock(n-session.start));h.querySelector('span').textContent=cutClock(n-session.start);}
+      for(const h of axis.querySelectorAll('.boundary')){const i=Number(h.dataset.index),field=h.dataset.field,n=cuts[i][field];
+        // Keep neighbouring targets on the same side independently reachable.
+        const distance=Math.min(n-(cuts[i-1]?.[field]??-Infinity),(cuts[i+1]?.[field]??Infinity)-n);
+        h.style.width=Number.isFinite(distance)?'clamp(8px,'+(distance/length*100)+'%,22px)':'22px';
+        const ratio=(n-session.start)/length;h.style.left=(ratio*100)+'%';h.dataset.edge=ratio<.05?'left':ratio>.95?'right':'';h.setAttribute('aria-valuenow',String(n-session.start));h.setAttribute('aria-valuetext',cutClock(n-session.start));h.querySelector('span').textContent=cutClock(n-session.start);}
     }
     function drawCuts(redraw=true){
       count.textContent='手动切片 '+cuts.filter(c=>c.publish!==false).length+' / '+cuts.length+' 段';

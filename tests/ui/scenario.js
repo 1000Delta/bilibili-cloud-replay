@@ -152,10 +152,24 @@
     check(t().querySelectorAll('input[type=range]').length===0&&t().querySelectorAll('.cut-axis [role=slider]').length===2,'only shared timeline has handles; no per-segment sliders');
     tb('从中间分成两段').click();check(t().querySelectorAll('.segment').length===2,'midpoint split creates two parts');
     input('片段 1 结束时间').value='00:04:00';input('片段 1 结束时间').dispatchEvent(new Event('change'));check(input('片段 2 开始时间').value==='00:04:00','manual edit moves shared boundary');
-    check(t().querySelectorAll('.boundary').length===3,'two adjoining cuts share exactly one divider');
+    check(t().querySelectorAll('.boundary').length===4&&t().querySelectorAll('.boundary:not(.shared-start)').length===3,'adjacent cuts share a single line with two handles');
+    const startGrip=t().querySelector('.boundary[data-index="1"][data-field="start"]'),endGrip=t().querySelector('.boundary[data-index="0"][data-field="end"]');
+    const film=t().querySelector('.filmstrip').getBoundingClientRect();
+    check(startGrip.getBoundingClientRect().bottom<=film.top&&endGrip.getBoundingClientRect().top>=film.bottom&&startGrip.style.left===endGrip.style.left,'shared start and end handles sit on opposite sides');
+    startGrip.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));
+    check(input('片段 1 结束时间').value==='00:03:59'&&input('片段 2 开始时间').value==='00:03:59','upper start handle also adjusts the preceding end');
+    input('片段 2 开始时间').value='00:04:00';input('片段 2 开始时间').dispatchEvent(new Event('change'));
     let handle=t().querySelector('.boundary[data-index="0"][data-field="end"]');handle.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',shiftKey:true,bubbles:true}));check(input('片段 2 开始时间').value==='00:04:10'&&input('片段 1 结束时间').value==='00:04:10','shared handle keyboard updates both adjacent times');
     handle=t().querySelector('.boundary[data-index="0"][data-field="end"]');let rect=t().querySelector('.cut-axis').getBoundingClientRect();handle.dispatchEvent(new PointerEvent('pointerdown',{pointerId:77,button:0,clientX:rect.left+250/600*rect.width}));handle.dispatchEvent(new PointerEvent('pointermove',{pointerId:77,clientX:rect.left+270/600*rect.width}));check(input('片段 1 结束时间').value==='00:04:30'&&input('片段 2 开始时间').value==='00:04:30','pointer drag updates adjacent fields live');handle.dispatchEvent(new PointerEvent('pointercancel',{pointerId:77}));check(input('片段 2 开始时间').value==='00:04:10','cancelled drag restores both sides');
     handle=t().querySelector('.boundary[data-index="0"][data-field="end"]');handle.dispatchEvent(new PointerEvent('pointerdown',{pointerId:78,button:0}));handle.dispatchEvent(new PointerEvent('pointermove',{pointerId:78,clientX:rect.left+260/600*rect.width}));handle.dispatchEvent(new PointerEvent('pointerup',{pointerId:78}));check(input('片段 2 开始时间').value==='00:04:20','pointer release commits shared boundary');
+    input('片段 1 结束时间').value='00:04:10';input('片段 1 结束时间').dispatchEvent(new Event('change'));
+    tb('从中间分成两段').click();
+    input('片段 1 结束时间').value='00:04:09';input('片段 1 结束时间').dispatchEvent(new Event('change'));
+    [...t().querySelectorAll('.segment')][1].querySelectorAll('button').forEach(b=>{if(b.textContent==='移除此段')b.click();});
+    const nearEnd=t().querySelector('.boundary[data-index="0"][data-field="end"]'),nearStart=t().querySelector('.boundary[data-index="1"][data-field="start"]');
+    nearStart.scrollIntoView({block:'center',inline:'center'});
+    const hitGrip=g=>{const r=g.getBoundingClientRect();return t().elementFromPoint(r.left+r.width/2,r.top+r.height/2)===g;};
+    check(Number(nearStart.ariaValueNow)-Number(nearEnd.ariaValueNow)===1&&hitGrip(nearStart)&&hitGrip(nearEnd),'both handles are individually reachable across a one-second gap');
     input('片段 1 结束时间').value='00:04:10';input('片段 1 结束时间').dispatchEvent(new Event('change'));
     const zoom=input('时间轴缩放');zoom.value='4';zoom.dispatchEvent(new Event('change'));check(t().querySelector('.axis-canvas').style.width==='400%','timeline zoom expands common ruler');zoom.value='1';zoom.dispatchEvent(new Event('change'));
 
@@ -166,6 +180,7 @@
     directKeyword.value='通关';directKeyword.dispatchEvent(new Event('input'));
     tb('按命中时间切开').click();
     check(!t().querySelector('.calibrated')&&t().querySelectorAll('.cut-band').length===3&&t().querySelector('.boundary.new-cut')?.getAttribute('aria-valuenow')==='120','direct keyword click after loading inserts a visible cut without calibration checkbox');
+    check(t().textContent.includes('新增 1 个切点'),'shared markers count as one keyword cut');
     tb('按命中时间切开').click();
     check(t().querySelector('.keyword-tools .cut-feedback').textContent.includes('已存在')&&t().querySelectorAll('.cut-band').length===3,'repeat cut explains duplicate points beside the button');
     check(tb('按命中时间切开').nextElementSibling?.classList.contains('cut-feedback'),'keyword error sits directly under its own button');
@@ -237,7 +252,7 @@
     const secondCard=t().querySelectorAll('.segment')[1];[...secondCard.querySelectorAll('button')].find(b=>b.textContent==='从中间分成两段').click();check(!tb('应用分段并重新确认投稿').disabled,'splitting oversized neighbour restores apply');
     const originalFrame=engine.boundaryFrame,frameCalls=[];let releaseFrame;const syntheticImage='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#284b63"/><text x="30" y="100" fill="white">Synthetic frame preview</text></svg>');
     engine.boundaryFrame=async(token,key,ts)=>{if(Math.abs(ts-start-CHUNK)>100)return {url:syntheticImage,ts,requested:ts};frameCalls.push(ts);if(frameCalls.length===1)await new Promise(resolve=>releaseFrame=resolve);return {url:syntheticImage,ts,requested:ts};};
-    handle=t().querySelector('.boundary[data-index="0"][data-field="end"]');check(handle.getBoundingClientRect().bottom<=t().querySelector('.filmstrip').getBoundingClientRect().top&&getComputedStyle(handle,'::before').clipPath.startsWith('polygon')&&getComputedStyle(handle,'::after').width==='1px','triangle handle sits above filmstrip with one pixel divider');
+    handle=t().querySelector('.boundary[data-index="0"][data-field="end"]');check(handle.getBoundingClientRect().top>=t().querySelector('.filmstrip').getBoundingClientRect().bottom&&getComputedStyle(handle,'::before').clipPath.startsWith('polygon(50%')&&getComputedStyle(handle,'::after').width==='1px','end triangle points up from below the filmstrip with one pixel divider');
     handle.dispatchEvent(new PointerEvent('pointerenter',{clientX:30,clientY:60}));await new Promise(r=>setTimeout(r,160));check(frameCalls.length===1,'hover requests a debounced boundary frame');
     handle.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));handle=t().querySelector('.boundary[data-index="0"][data-field="end"]');handle.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));await new Promise(r=>setTimeout(r,400));check(frameCalls.length===1,'frame reads stay serial during rapid movement');releaseFrame();for(let i=0;i<20&&frameCalls.length<2;i++)await tick();await tick();
     check(frameCalls.length===2&&frameCalls[1]===frameCalls[0]+2,'intermediate positions coalesced; latest frame requested');check(t().querySelector('.preview-picture img')?.alt.includes(cutClock(frameCalls[1]-start)),'stale frame cannot replace latest selected time');
