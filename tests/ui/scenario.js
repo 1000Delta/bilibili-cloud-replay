@@ -10,8 +10,8 @@
     openManuscriptEditor([{avid:'1',title:'测试稿件',state:'已投稿'}]);
     const ui=()=>editLayer.shadowRoot,btn=text=>[...ui().querySelectorAll('button')].find(b=>b.textContent===text);
     check(btn('确认保存预览中的修改').disabled,'save disabled before preview');check(ui().textContent.includes('正在读取最新稿件信息'),'single manuscript automatically begins reading on open');await wait();check(posts===0,'reading never posts');check(detailReads===1&&ui().querySelector('[aria-label="标题 · av1"]').value===remote.archive.title,'single manuscript loads current details once without a manual click');
-    btn('识别标题括号标签').click();const candidate=ui().querySelector('.candidates [type=checkbox]');check(candidate&&!candidate.checked,'candidate initially unchecked');
-    check(ui().querySelector('[aria-label="标签（英文逗号分隔） · av1"]').value==='已有','existing tags unchanged by recognition');candidate.checked=true;btn('追加已勾选候选到草稿').click();check(ui().querySelector('[aria-label="标签（英文逗号分隔） · av1"]').value==='已有,候选','selected tag appended');
+    btn('识别标题括号标签').click();const candidate=ui().querySelector('.candidates .tag-toggle');check(candidate&&candidate.getAttribute('aria-pressed')==='false','candidate initially unchecked');
+    check([...ui().querySelectorAll('[aria-label="稿件标签 · av1"] .tag-toggle')].map(b=>b.textContent).join(',')==='已有','existing tags unchanged by recognition');candidate.click();btn('追加已勾选候选到草稿').click();check([...ui().querySelectorAll('[aria-label="稿件标签 · av1"] .tag-toggle')].map(b=>b.textContent).join(',')==='已有,候选','selected tag appended');
     await tick();check(!btn('确认保存预览中的修改').disabled,'save enabled after preview');check(ui().querySelector('[data-field=tag] td:last-child').textContent.startsWith('已有候选'),'before-after preview visible');check(posts===0,'preview never posts');
     const title=ui().querySelector('[aria-label="标题 · av1"]');title.value='更新【候选】';title.dispatchEvent(new Event('input'));check(btn('确认保存预览中的修改').disabled,'editing invalidates approval');await tick();
     check(ui().querySelector('[data-field=title] td:last-child').textContent===title.value&&detailReads===1&&posts===0,'automatic title preview uses only local data');
@@ -21,6 +21,25 @@
     check(manuscriptEditor.plans.size===1&&!btn('生成修改前后预览'),'valid edits restore a single live preview without a manual button');
     btn('确认保存预览中的修改').click();await wait();check(posts===1&&remote.archive.title==='更新【候选】','confirmed UI saves target once');check(ui().textContent.includes('已回读确认'),'per-item readback result visible');btn('确认保存预览中的修改').click();await wait();check(posts===1,'repeat save is idempotent');
     btn('关闭').click();
+    openManuscriptEditor([{avid:'1',title:'原有标签测试',state:'已投稿'}]);await wait();
+    const originalBox=ui().querySelector('[aria-label="稿件标签 · av1"]');
+    const editOriginal=(text,split=false)=>{
+      originalBox.querySelector('.tag-edit').click();
+      const popup=originalBox.querySelector('dialog');
+      if(split)[...popup.querySelectorAll('button')].find(b=>b.textContent==='拆分').click();
+      popup.querySelector('textarea').value=text;popup.querySelector('.tag-save').click();
+    };
+    editOriginal('旧标签改名');await tick();
+    check(ui().querySelector('.diff-tag-added').textContent==='旧标签改名','existing chip rename refreshes diff');
+    editOriginal('旧标签一，旧标签二',true);await tick();
+    check(originalBox.querySelectorAll('.tag-toggle')[1].textContent==='旧标签二','existing chips use the same split editor');
+    const custom=originalBox.querySelector('input');custom.value='手动标签';custom.nextElementSibling.click();await tick();
+    check(ui().querySelector('[data-field=tag] td:last-child').textContent.includes('手动标签'),'custom tag enters live manuscript preview');
+    custom.value='临时词';custom.nextElementSibling.click();
+    [...originalBox.querySelectorAll('.tag-toggle')].at(-1).click();
+    ui().querySelector('[aria-label="标题 · av1"]').value='临时词';btn('重新生成标签').click();await tick();
+    check(!ui().querySelector('[data-field=tag] td:last-child').textContent.includes('临时词'),'regenerating suggestions respects deselected draft tags');
+    btn('关闭').click();
     detailFailure=true;openManuscriptEditor([{avid:'1',title:'读取失败测试',state:'已投稿'}]);await wait();check(ui().textContent.includes('合成读取失败')&&!btn('读取所选稿件').disabled&&btn('确认保存预览中的修改').disabled,'auto-read failure retains manual retry without allowing save');detailFailure=false;btn('读取所选稿件').click();await wait();check(!!ui().querySelector('[aria-label="标题 · av1"]')&&posts===1,'failed auto-read can be retried manually without posting');btn('关闭').click();
     const readsBeforeInvalid=detailReads;openManuscriptEditor([{sliceId:'not-a-manuscript',title:'处理中',state:'处理中'}]);await tick();check(detailReads===readsBeforeInvalid&&ui().querySelector('[type=checkbox]').disabled,'missing manuscript ID does not start an automatic read');btn('关闭').click();
     openManuscriptEditor([{avid:'1',title:'测试一',state:'已投稿'},{avid:'1',title:'测试一副本',state:'已投稿'},{sliceId:'no-aid',title:'处理中',state:'处理中'}]);
@@ -29,7 +48,7 @@
     btn('关闭').click();openManuscriptEditor([{avid:'1',title:'测试一',state:'已投稿'},{avid:'2',title:'测试二',state:'已投稿'}]);
     [...ui().querySelectorAll('[type=checkbox]')].forEach(c=>c.checked=true);btn('读取所选稿件').click();await wait();
     check(ui().querySelectorAll('fieldset').length===3,'batch rules and both manuscripts rendered');
-    ui().querySelector('[aria-label="标题前缀"]').value='批量';ui().querySelector('[aria-label="追加标签（英文逗号分隔）"]').value='批次';ui().querySelector('[aria-label="批量简介"]').value='补充';ui().querySelector('[aria-label="批量简介操作"]').value='append';
+    ui().querySelector('[aria-label="标题前缀"]').value='批量';const addRule=ui().querySelector('[aria-label="添加标签 · 追加标签"]');addRule.value='批次';addRule.nextElementSibling.click();ui().querySelector('[aria-label="批量简介"]').value='补充';ui().querySelector('[aria-label="批量简介操作"]').value='append';
     btn('应用规则到草稿').click();btn('应用规则到草稿').click();check(ui().querySelector('[aria-label="标题 · av1"]').value==='批量更新【候选】','applying bulk prefix twice does not duplicate');check(ui().querySelector('[aria-label="视频简介 · av2"]').value==='简介\n补充','bulk append derives from original');
     await tick();check(ui().querySelectorAll('.edit-diff').length===2,'both before-after previews shown');
     btn('确认保存预览中的修改').click();await wait();check(posts===3&&second.archive.title==='批量标题【候选】','batch confirmation writes each selected manuscript once');
@@ -47,8 +66,8 @@
       const result=await originalRequest(url,p,method);if(url===ROUTES.editManuscript)remote.archive.cover=p.cover;return result;
     };
     openManuscriptEditor([{avid:'1',title:'合成稿件',state:'已投稿'}]);await wait();
-    check(ui().querySelectorAll('.tag-suggestions .tag-toggle[aria-pressed="true"]').length>0,'posted manuscript automatically generates selectable tag suggestions');
-    const chipBox=ui().querySelector('.tag-suggestions'),tagToggle=()=>chipBox.querySelector('.tag-toggle'),tagEdit=()=>chipBox.querySelector('.tag-edit'),tagDialog=()=>chipBox.querySelector('.tag-editor'),tagDialogButton=text=>[...tagDialog().querySelectorAll('button')].find(b=>b.textContent===text);
+    check(ui().querySelectorAll('.tag-suggestions:not(.tag-manual) .tag-toggle[aria-pressed="true"]').length>0,'posted manuscript automatically generates selectable tag suggestions');
+    const chipBox=ui().querySelector('.tag-suggestions:not(.tag-manual)'),tagToggle=()=>chipBox.querySelector('.tag-toggle'),tagEdit=()=>chipBox.querySelector('.tag-edit'),tagDialog=()=>chipBox.querySelector('.tag-editor'),tagDialogButton=text=>[...tagDialog().querySelectorAll('button')].find(b=>b.textContent===text);
     const mediaTitle=ui().querySelector('[aria-label="标题 · av1"]');mediaTitle.value='合成冒险 PC 2026-01-01 01 初见首领【挑战】';mediaTitle.dispatchEvent(new Event('input'));btn('重新生成标签').click();
     check([...chipBox.querySelectorAll('.tag-toggle')].every(b=>b.getAttribute('aria-pressed')==='true'),'generated tag chips start selected');
     const selectedColor=getComputedStyle(tagToggle().parentElement).backgroundColor;tagToggle().click();
@@ -65,13 +84,13 @@
     const beforeCancel=tagToggle().textContent;tagEdit().click();tagDialog().querySelector('textarea').value='不会保留';tagDialogButton('取消').click();check(tagToggle().textContent===beforeCancel,'cancelled rename preserves the original label');
     const tones=[...chipBox.querySelectorAll('.tag-chip')].map(n=>n.dataset.tone);check(tones[0]!==tones[1],'adjacent tags have different color accents');
     chipBox.scrollIntoView({block:'center'});await window.bcrCapture?.('tag-chips');tagEdit().click();await window.bcrCapture?.('tag-editor');tagDialogButton('取消').click();
-    btn('全部丢弃').click();await tick();check([...ui().querySelectorAll('[data-field=tag] td:last-child .diff-tag')].map(n=>n.textContent).join(',')===remote.archive.tag,'discarded suggestions leave existing tags intact');
-    const retainedEditedTag=tagToggle().textContent;tagToggle().click();const existingTagsInput=ui().querySelector('[aria-label="标签（英文逗号分隔） · av1"]'),removedExistingTag=existingTagsInput.value.split(',')[0];existingTagsInput.value=existingTagsInput.value.split(',').slice(1).join(',');existingTagsInput.dispatchEvent(new Event('input'));await tick();check(ui().querySelectorAll('.edit-diff thead th').length===3&&ui().querySelector('[data-field=desc]').classList.contains('diff-unchanged'),'manuscript diff has named before/after columns and muted unchanged rows');check(ui().querySelector('.diff-tag-added')?.textContent===retainedEditedTag,'new tags are highlighted in the after column');check(ui().querySelector('.diff-tag-removed')?.textContent===removedExistingTag,'removed tags are highlighted and struck through in the before column');
+    [...chipBox.querySelectorAll('button')].find(b=>b.textContent==='全部丢弃').click();await tick();check([...ui().querySelectorAll('[data-field=tag] td:last-child .diff-tag')].map(n=>n.textContent).join(',')===remote.archive.tag,'discarded suggestions leave existing tags intact');
+    const retainedEditedTag=tagToggle().textContent;tagToggle().click();const existingChip=ui().querySelector('[aria-label="稿件标签 · av1"] .tag-toggle'),removedExistingTag=existingChip.textContent;existingChip.click();await tick();check(ui().querySelectorAll('.edit-diff thead th').length===3&&ui().querySelector('[data-field=desc]').classList.contains('diff-unchanged'),'manuscript diff has named before/after columns and muted unchanged rows');check(ui().querySelector('.diff-tag-added')?.textContent===retainedEditedTag,'new tags are highlighted in the after column');check(ui().querySelector('.diff-tag-removed')?.textContent===removedExistingTag,'removed tags are highlighted and struck through in the before column');
     btn('随机更新封面').click();await wait();await ui().querySelector('.edit-cover').decode();check(uploads===0&&ui().textContent.includes('低清'),'random published cover previews a cropped sprite without uploading');await tick();check(!btn('确认保存预览中的修改').disabled&&ui().querySelectorAll('.diff-cover').length===2,'choosing a different cover updates preview');
     btn('保留当前封面').click();check(ui().textContent.includes('保留当前封面')&&uploads===0,'random cover can be discarded before any write');
     btn('随机更新封面').click();await wait();await ui().querySelector('.edit-cover').decode();await tick();check(ui().querySelectorAll('[data-field=cover] .diff-cover').length===2,'cover review displays old and new images');ui().querySelector('.edit-diff').scrollIntoView({block:'start'});await window.bcrCapture?.('tag-diff');
     btn('确认保存预览中的修改').click();await wait();check(uploads===1&&remote.archive.cover.includes('media-synthetic'),'confirmed published cover uploads once and saves via web edit');check(remote.archive.tag.split(',').includes(retainedEditedTag)&&!remote.archive.tag.split(',').includes(removedExistingTag),'edited and split tag values and explicit removals reach the submitted manuscript payload');btn('关闭').click();
-    openManuscriptEditor([{avid:'1',title:'批量一',state:'已投稿'},{avid:'2',title:'批量二',state:'已投稿'}]);btn('全选稿件').click();btn('读取所选并批量生成标签').click();await wait();check(ui().querySelectorAll('.tag-suggestions').length===2,'selected published videos each receive their own generated tag choices');btn('丢弃全部标签建议').click();check(ui().querySelectorAll('.tag-suggestions .tag-toggle[aria-pressed="true"]').length===0,'batch generated labels can all be discarded');btn('关闭').click();
+    openManuscriptEditor([{avid:'1',title:'批量一',state:'已投稿'},{avid:'2',title:'批量二',state:'已投稿'}]);btn('全选稿件').click();btn('读取所选并批量生成标签').click();await wait();check(ui().querySelectorAll('.tag-suggestions:not(.tag-manual)').length===2,'selected published videos each receive their own generated tag choices');btn('丢弃全部标签建议').click();check(ui().querySelectorAll('.tag-suggestions:not(.tag-manual) .tag-toggle[aria-pressed="true"]').length===0,'batch generated labels can all be discarded');btn('关闭').click();
     check(savedTagEdits('123').some(([term])=>term===tagKey(originalTag))&&savedTagEdits('777').length===0,'confirmed edits persist per account after closing the editor');
     check(!savedTagEdits('123').flatMap(([,words])=>words).some(word=>word==='只有一个'||word==='不会保留'),'cancelled and invalid edits leave no dictionary entries');
     // A new cloud publication cannot carry tags; approved tags survive until avid is ready.
@@ -91,8 +110,12 @@
     const originalRandom=engine.randomCover;engine.randomCover=async()=>{throw Error('Synthetic explicit default selection');};await review();await tick();await tick();
     const reviewUI=()=>reviewLayer.shadowRoot,mediaReviewButton=text=>[...reviewUI().querySelectorAll('button')].find(b=>b.textContent===text);
     const waitMedia=async()=>{for(let i=0;i<200&&mediaReviewButton('刷新投稿状态').disabled;i++)await tick();check(!mediaReviewButton('刷新投稿状态').disabled,'publication dialog finishes current queue operation');};
-    check(reviewUI().querySelectorAll('.tag-suggestions .tag-toggle').length>0,'unpublished clip shows generated labels before submitting');
-    const draftBox=reviewUI().querySelector('.tag-suggestions'),splitFrame=[...draftBox.querySelectorAll('.tag-comparison')].find(f=>f.querySelector('h4').textContent==='词典拆分');
+    check(reviewUI().querySelectorAll('.tag-suggestions:not(.tag-manual) .tag-toggle').length>0,'unpublished clip shows generated labels before submitting');
+    const beforePost=reviewUI().querySelector('.tag-suggestions input');
+    beforePost.value='投稿自定义';beforePost.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));
+    check([...reviewUI().querySelectorAll('.tag-toggle')].some(b=>b.textContent==='投稿自定义'&&b.getAttribute('aria-pressed')==='true')&&publishCalls===0,'manual tag entry before publication stays local');
+    [...reviewUI().querySelectorAll('.tag-toggle')].find(b=>b.textContent==='投稿自定义').click();
+    const draftBox=reviewUI().querySelector('.tag-suggestions:not(.tag-manual)'),splitFrame=[...draftBox.querySelectorAll('.tag-comparison')].find(f=>f.querySelector('h4').textContent==='词典拆分');
     const toggles=(frame,side)=>[...frame.querySelectorAll('[data-side="'+side+'"] .tag-toggle')];
     const splitLabels=toggles(splitFrame,'dictionary'),originalLabel=toggles(splitFrame,'default')[0];
     check(splitLabels[0].textContent==='未选甲'&&originalLabel.textContent===originalTag&&originalLabel.getAttribute('aria-pressed')==='false','learned split and original combined tag share a frame with the original deselected');
@@ -108,7 +131,7 @@
     check(pieces.every(b=>b.getAttribute('aria-pressed')==='true')&&merged.getAttribute('aria-pressed')==='false'&&splitLabels.every(b=>b.getAttribute('aria-pressed')==='true'),'merge can revert to separate words without changing another frame');
     merged.click();check(merged.getAttribute('aria-pressed')==='true'&&pieces.every(b=>b.getAttribute('aria-pressed')==='true'),'merge can retain both representations together');
     reviewUI().querySelector('.tag-edit').click();const draftTagEditor=reviewUI().querySelector('.tag-editor[open]'),draftTagButton=text=>[...draftTagEditor.querySelectorAll('button')].find(b=>b.textContent===text);draftTagButton('拆分').click();draftTagEditor.querySelector('textarea').value='待投拆分甲,待投拆分乙';draftTagButton('确认拆分').click();check([...reviewUI().querySelectorAll('.tag-toggle')].slice(0,2).map(b=>b.textContent).join(',')==='待投拆分甲,待投拆分乙'&&publishCalls===0,'unpublished tag editing uses the same popup and stays local before confirmation');
-    mediaReviewButton('全部丢弃').click();const keptLabel=reviewUI().querySelector('.tag-suggestions .tag-toggle');keptLabel.click();const retainedLabel=keptLabel.textContent;
+    mediaReviewButton('全部丢弃').click();const keptLabel=reviewUI().querySelector('.tag-suggestions:not(.tag-manual) .tag-toggle');keptLabel.click();const retainedLabel=keptLabel.textContent;
     const mergeAfterEdit=[...draftBox.querySelectorAll('.tag-comparison')].find(f=>f.querySelector('h4').textContent==='词典合并');
     for(const b of [...toggles(mergeAfterEdit,'dictionary'),...toggles(mergeAfterEdit,'default')])b.click();
     mediaReviewButton('全部使用默认封面').click();reviewUI().querySelector('.cover-preview').src=mediaURL;await reviewUI().querySelector('.cover-preview').decode();mediaReviewButton('确认并开始投稿').click();await waitMedia();

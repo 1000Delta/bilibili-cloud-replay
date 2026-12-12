@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.10.3
+// @version      0.11.0
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -1616,16 +1616,28 @@
     return edits;
   }
   function tagChooser(parent,source,onChange){
+    const manual=Array.isArray(source.initial);
     const selectionPrefix='tag-selection-v1-'+source.uid+'-';
     const box=el('div',undefined,'tag-suggestions'),heading=el('strong','自动生成的标签'),hint=el('small',' 点击标签保留或丢弃；右侧画笔可修改、拆分。'),list=el('div',undefined,'tag-list'),notice=el('p','','tag-notice'),style=el('style');let rows=[],disabled=false,editing=null,mode='rename',nextId=0;
     hint.textContent='词典记住画笔编辑和单个标签的选中状态。框内两侧可同时保留，全部保留或丢弃只影响本次草稿。';
     style.textContent=TAG_CSS+'.tag-comparison{flex:1 1 100%;min-width:0;border:1px solid #b7cfe3;border-radius:10px;background:#fff;padding:10px 12px}.tag-comparison h4{font-size:13px;margin:0 0 8px;color:#345973}.tag-variant{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.tag-variant+.tag-variant{margin-top:8px;padding-top:8px;border-top:1px dashed #cbd8e3}.tag-variant small{color:#536a7d}.tag-source{font-size:10px;padding-left:5px}';
     notice.setAttribute('role','status');box.append(style,heading,hint,list,notice);box.setAttribute('aria-label','标签建议 · '+source.label);
+    if(manual){
+      box.classList.add('tag-manual');
+      heading.textContent=source.heading;
+      box.setAttribute('aria-label',source.heading+' · '+source.label);
+      hint.textContent=source.hint||'点击标签切换选择，右侧画笔可改名或拆分。';
+    }
     const editor=el('dialog',undefined,'tag-editor'),editorTitle=el('h3','编辑标签'),options=el('div',undefined,'tag-edit-options'),label=el('label'),input=el('textarea'),help=el('p','','tag-edit-hint'),error=el('p','','tag-edit-error'),actions=el('div',undefined,'tag-edit-actions');
     editor.setAttribute('aria-label','编辑标签 · '+source.label);error.setAttribute('role','alert');label.append(el('span','标签文字'),input);editor.append(editorTitle,options,label,help,error,actions);box.append(editor);
     const selectedValues=data=>{
       const byKey=new Map();
       for(const row of data)if(row.selected&&!byKey.has(tagKey(row.value)))byKey.set(tagKey(row.value),row.value);
+      if(manual){
+        const values=uniqueTags(data.filter(r=>r.selected).map(r=>r.value));
+        assert(source.rule||values.length<=Math.max(10,source.initial.length),'最多保留10个标签');
+        return values;
+      }
       const tags=approvedVideoTags([...byKey.values()]);
       const existing=(source.existing?.()||[]).map(v=>v.trim()).filter(Boolean);
       assert(!tags.length||new Set([...existing,...tags].map(tagKey)).size<=10,'已有标签和选中标签合计最多10个');
@@ -1674,7 +1686,7 @@
           try{
             const selected=!row.selected;
             selectedValues(rows.map(r=>r===row?{...r,selected}:r));
-            GM_setValue(selectionPrefix+tagKey(row.value),selected);
+            if(!source.rule)GM_setValue(selectionPrefix+tagKey(row.value),selected);
             row.selected=selected;
             chip.dataset.selected=String(selected);
             toggle.setAttribute('aria-pressed',String(selected));
@@ -1686,17 +1698,57 @@
         toggle.setAttribute('aria-label','保留标签 '+row.value+(row.reason==='词典'?'（来自词典）':'')+' · '+source.label);toggle.setAttribute('aria-pressed',String(row.selected));toggle.disabled=edit.disabled=disabled;
         edit.title='修改或拆分标签';edit.setAttribute('aria-label','编辑标签 '+row.value+' · '+source.label);edit.setAttribute('aria-haspopup','dialog');
         const icon=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS(icon.namespaceURI,'path');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true');path.setAttribute('d','m16 3 5 5-12 12-6 1 1-6ZM14 5l5 5');path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');path.setAttribute('stroke-width','1.8');path.setAttribute('stroke-linejoin','round');icon.append(path);edit.append(icon);container.append(chip);
-      }if(!rows.length)list.append(el('small','没有新的标签建议。'));
+      }if(!rows.length&&!manual)list.append(el('small','没有新的标签建议。'));
     }
-    const generate=()=>suggestVideoTags({title:source.title(),topic:source.topic||'',existing:source.existing?.()||[],
-      dictionary:savedTagEdits(source.uid),preference:key=>GM_getValue(selectionPrefix+key,null)
-    }).map(r=>({...r,id:++nextId,selected:r.selected??true}));
+    function generate(){
+      const reserved=new Set((source.reserved?.()||[]).map(tagKey));
+      const suggestions=suggestVideoTags({title:source.title(),topic:source.topic||'',existing:source.existing?.()||[],
+        dictionary:savedTagEdits(source.uid),preference:key=>reserved.has(key)?false:GM_getValue(selectionPrefix+key,null)
+      });
+      return suggestions.filter(row=>!reserved.has(tagKey(row.value))).map(r=>({...r,id:++nextId,selected:r.selected??true}));
+    }
     const regenerate=()=>{closeEditor(false);rows=generate();paint();onChange();};
     const retain=()=>{try{selectedValues(rows.map(r=>({...r,selected:true})));rows.forEach(r=>r.selected=true);paint();onChange();}catch(e){notice.textContent=e.message;}};
     const discard=()=>{rows.forEach(r=>r.selected=false);paint();onChange();};
-    button('重新生成标签',regenerate,box);button('全部保留',retain,box);button('全部丢弃',discard,box);parent.append(box);
-    rows=generate();paint();
-    return {values:()=>selectedValues(rows),disable:value=>{disabled=value;if(value)closeEditor(false);for(const n of box.querySelectorAll('button,input,textarea,select'))n.disabled=value;},regenerate,retain,discard,box};
+    function replace(values,selected=true){
+      rows=uniqueTags(values).map(value=>({id:++nextId,value,selected,reason:source.heading}));
+      paint();
+    }
+    function add(values){
+      try{
+        const proposed=rows.map(row=>({...row}));
+        for(const value of approvedVideoTags(values)){
+          const found=proposed.find(row=>tagKey(row.value)===tagKey(value));
+          if(found)found.selected=true;
+          else proposed.push({id:++nextId,value,selected:true,reason:'手动添加'});
+        }
+        selectedValues(proposed);
+        rows=proposed;paint();onChange();return true;
+      }catch(e){notice.textContent=e.message;return false;}
+    }
+    function exclude(values){
+      const keys=new Set(values.map(tagKey));
+      rows=rows.filter(row=>!keys.has(tagKey(row.value)));
+      paint();
+    }
+    if(manual)replace(source.initial,source.checked!==false);
+    else{rows=generate();paint();button('重新生成标签',regenerate,box);}
+    if(!source.hideAdd){
+      const line=el('div'),field=el('input');
+      line.style.cssText='display:flex;align-items:center;gap:6px;flex-wrap:wrap';
+      field.style.cssText='flex:1 1 140px;min-width:0';
+      field.placeholder='输入标签，多个用逗号分隔';
+      field.setAttribute('aria-label','添加标签 · '+(source.heading||source.label));
+      const commit=()=>{
+        const values=field.value.split(/[,，、;；\n]+/u).map(v=>v.trim()).filter(Boolean);
+        if(values.length&&add(values))field.value='';
+      };
+      field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();commit();}};
+      line.append(field);button('添加标签',commit,line);box.append(line);
+    }
+    button('全部保留',retain,box);button('全部丢弃',discard,box);parent.append(box);
+    return {values:()=>selectedValues(rows),all:()=>rows.map(r=>r.value),replace,add,exclude,
+      disable:value=>{disabled=value;if(value)closeEditor(false);for(const n of box.querySelectorAll('button,input,textarea,select'))n.disabled=value;},regenerate,retain,discard,box};
   }
   let editLayer=null;
   function openManuscriptEditor(infos){
@@ -1740,24 +1792,39 @@
     const check=button('只核对保存结果',()=>work(async()=>{await manuscriptEditor.execute(preview.token,{checkOnly:true,progress:showResult});notice.textContent='核对完成；未确认结果的稿件不会重发。';}),actions);check.disabled=true;
     function showResult(job){const entry=entries.find(e=>e.aid===job.aid);if(entry)entry.result.textContent=(EDIT_LABEL[job.state]||job.state)+(job.message?' · '+job.message:'');}
     function renderEditor(){
-      content.replaceChildren();entries=[];notice.textContent='已读取最新稿件并生成标签建议。取消勾选可丢弃；原有标签保留。随机封面先预览，确认保存时才上传。';
+      content.replaceChildren();entries=[];notice.textContent='已读取最新稿件并生成标签建议。点击标签可切换保留状态。随机封面先预览，确认保存时才上传。';
       if(session.items.length>1){
         button('全部重新生成标签',()=>entries.forEach(e=>e.tagsUI.regenerate()),content);button('丢弃全部标签建议',()=>entries.forEach(e=>e.tagsUI.discard()),content);
         const bulk=el('fieldset');bulk.append(el('legend','批量规则（先应用到下方草稿）'));
-        const find=field(bulk,'标题查找文字'),replace=field(bulk,'替换为'),prefix=field(bulk,'标题前缀'),suffix=field(bulk,'标题后缀'),add=field(bulk,'追加标签（英文逗号分隔）'),remove=field(bulk,'移除标签（英文逗号分隔）'),desc=field(bulk,'批量简介', '',true),mode=el('select');mode.setAttribute('aria-label','批量简介操作');
+        const find=field(bulk,'标题查找文字'),replace=field(bulk,'替换为'),prefix=field(bulk,'标题前缀'),suffix=field(bulk,'标题后缀'),desc=field(bulk,'批量简介', '',true),mode=el('select');mode.setAttribute('aria-label','批量简介操作');
+        const rule={uid:session.uid,label:'批量规则',rule:true};
+        const add=tagChooser(bulk,{...rule,heading:'追加标签',initial:[]},invalidate);
+        const remove=tagChooser(bulk,{...rule,heading:'移除标签',initial:session.items.flatMap(item=>item.data.archive.tag.split(',')),checked:false,hint:'选中要从所选稿件中移除的标签，再应用规则。'},invalidate);
         for(const [value,text]of [['keep','保留简介'],['append','追加简介'],['replace','替换简介']]){const option=el('option',text);option.value=value;mode.append(option);}mode.onchange=invalidate;bulk.append(mode);
         button('应用规则到草稿',()=>{try{
           // Always derive from the fetched base: clicking twice cannot double-append.
-          const drafts=session.items.map(item=>editTarget(item.data,{find:find.value,replace:replace.value,prefix:prefix.value,suffix:suffix.value,addTags:add.value.split(','),removeTags:remove.value.split(','),descMode:mode.value,desc:desc.value}));
-          entries.forEach((entry,i)=>{entry.title.value=drafts[i].title;entry.tags.value=drafts[i].tag;entry.desc.value=drafts[i].desc;entry.candidates.replaceChildren();});invalidate();
+          const drafts=session.items.map(item=>editTarget(item.data,{find:find.value,replace:replace.value,prefix:prefix.value,suffix:suffix.value,addTags:add.values(),removeTags:remove.values(),descMode:mode.value,desc:desc.value}));
+          entries.forEach((entry,i)=>{entry.title.value=drafts[i].title;entry.tags.replace(drafts[i].tag.split(','));entry.tagsUI.exclude([...entry.tags.all(),...remove.values()]);entry.desc.value=drafts[i].desc;entry.candidates.replaceChildren();});invalidate();
         }catch(error){notice.textContent=error.message;}},bulk);content.append(bulk);
       }
       for(const item of session.items){
-        const box=el('fieldset');box.append(el('legend','av'+item.aid));const title=field(box,'标题 · av'+item.aid,item.data.archive.title),tags=field(box,'标签（英文逗号分隔） · av'+item.aid,item.data.archive.tag),desc=field(box,'视频简介 · av'+item.aid,item.data.archive.desc,true),candidates=el('div',undefined,'candidates'),result=el('p','','status');
+        const box=el('fieldset');box.append(el('legend','av'+item.aid));const title=field(box,'标题 · av'+item.aid,item.data.archive.title),desc=field(box,'视频简介 · av'+item.aid,item.data.archive.desc,true),candidates=el('div',undefined,'candidates'),result=el('p','','status');
         result.setAttribute('role','status');
-        button('识别标题括号标签',()=>{candidates.replaceChildren();const values=bracketTags(title.value);if(!values.length)candidates.append(el('span','没有有效的括号候选'));for(const value of values){const label=el('label'),checked=el('input'),text=el('input');checked.type='checkbox';checked.setAttribute('aria-label','选择标签 '+value);text.type='text';text.value=value;text.setAttribute('aria-label','候选标签 '+value);label.append(checked,text);candidates.append(label);}if(values.length)button('追加已勾选候选到草稿',()=>{const selected=[...candidates.querySelectorAll('label')].filter(n=>n.querySelector('[type=checkbox]').checked).map(n=>n.querySelector('[type=text]').value);tags.value=uniqueTags([...tags.value.split(','),...selected]).join(',');invalidate();},candidates);},box);
+        const source={uid:session.uid,label:'av'+item.aid};
+        const tags=tagChooser(box,{...source,heading:'稿件标签',initial:item.data.archive.tag.split(','),
+          hint:'原有标签默认保留。点击取消后，确认保存时会移除该标签。'},()=>{
+          entry.tagsUI.exclude(tags.all());
+          invalidate();
+        });
+        button('识别标题括号标签',()=>{
+          candidates.replaceChildren();
+          const values=bracketTags(title.value);
+          if(!values.length){candidates.append(el('span','没有有效的括号候选'));return;}
+          const choices=tagChooser(candidates,{...source,heading:'标题括号标签',initial:values,checked:false,hideAdd:true},()=>{});
+          button('追加已勾选候选到草稿',()=>tags.add(choices.values()),candidates);
+        },box);
         const entry={aid:item.aid,title,tags,desc,candidates,result,coverChoice:null,coverReady:true};
-        entry.tagsUI=tagChooser(box,{uid:session.uid,label:'av'+item.aid,title:()=>title.value,existing:()=>tags.value.split(',')},invalidate);
+        entry.tagsUI=tagChooser(box,{...source,title:()=>title.value,existing:tags.values,reserved:tags.all,hideAdd:true},invalidate);
         const coverBox=el('div'),image=el('img'),coverNote=el('p','当前封面；随机预览不会上传。','hint');image.className='edit-cover';image.alt='封面预览 · av'+item.aid;image.referrerPolicy='no-referrer';image.src=coverURL(item.data.archive.cover);coverBox.append(image,coverNote);
         button('随机更新封面',()=>work(async()=>{
           const choice=await manuscriptEditor.randomCover(session,item.aid,entry.coverChoice);issuedChoices.add(choice.id);
@@ -1774,7 +1841,7 @@
     function refreshPreview(){
       try{
         assert(entries.every(e=>!e.coverChoice||e.coverReady),'请等待所选封面预览成功，或保留当前封面');
-        const operations=Object.fromEntries(entries.map(e=>[e.aid,{title:e.title.value,tags:uniqueTags([...e.tags.value.split(','),...e.tagsUI.values()]),descMode:'replace',desc:e.desc.value,...(e.coverChoice?{coverChoiceId:e.coverChoice.id}:{})}]));preview=manuscriptEditor.preview(session,operations);previewBox.replaceChildren();
+        const operations=Object.fromEntries(entries.map(e=>[e.aid,{title:e.title.value,tags:uniqueTags([...e.tags.values(),...e.tagsUI.values()]),descMode:'replace',desc:e.desc.value,...(e.coverChoice?{coverChoiceId:e.coverChoice.id}:{})}]));preview=manuscriptEditor.preview(session,operations);previewBox.replaceChildren();
         for(const item of preview.items)renderManuscriptDiff(previewBox,item,entries.find(e=>e.aid===item.aid).coverChoice);
         save.disabled=check.disabled=busy;
         notice.textContent='预览随草稿自动更新。请核对上方变更后确认保存。';
