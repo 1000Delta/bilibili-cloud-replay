@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.13.3
+// @version      0.13.4
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -2374,11 +2374,14 @@
       stripTimer=setTimeout(fill,250);
     }
     cursor.hidden=true;const observer=new ResizeObserver(layoutStrip);observer.observe(axis);
-    const controls=el('div',undefined,'row'),read=button('读取本场弹幕',async()=>{if(busy)return;busy=true;read.disabled=true;notice.textContent='正在读取弹幕…';try{const result=await engine.danmaku(liveKey,snapshot.token);if(closed)return;rows=result.rows;confirmed.checked=false;page=0;minute=null;notice.textContent=`读取 ${rows.length} 条，跳过 ${result.skipped} 条。缺失用户名显示“未提供”。`;drawDanmaku();}catch(e){if(!closed)reportAt(read,e.message);}finally{busy=false;read.disabled=false;}},actionSlot(controls));
-    const file=el('input');file.type='file';file.accept='.ass,.ssa';file.setAttribute('aria-label','导入 ASS 弹幕文件');file.onchange=async()=>{const f=file.files[0];if(!f)return;try{assert(f.size<=8*1024*1024,'文件超过 8 MiB');const result=parseDanmakuASS(await f.text());if(closed)return;rows=result.rows;confirmed.checked=false;page=0;minute=null;notice.textContent=`导入 ${rows.length} 条，跳过 ${result.skipped} 条；请核对时间零点。`;drawDanmaku();}catch(e){reportAt(file,e.message);}};actionSlot(controls).append(file);
-    const calibration=el('div',undefined,'row'),origin=el('input');origin.type='number';origin.step='1';origin.value='0';origin.style.width='100px';origin.setAttribute('aria-label','ASS 零点相对开播秒数');const originLabel=el('label','ASS 零点相对开播（秒，可为负）：');originLabel.append(origin);const confirmed=el('input');confirmed.type='checkbox';confirmed.className='calibrated';const confirmLabel=el('label',' 已核对弹幕与录像的时间对应');confirmLabel.prepend(confirmed);calibration.append(originLabel);
-    calibration.append(el('span',session.missingSeconds?'本场存在录像缺口：拼接播放器时间可能不等于开播相对时间。请分段核对，无法用固定偏移对应时不要按弹幕切片。':'默认按开播时刻为 ASS 零点，请先对照官方回放核对。','note'));
-    origin.oninput=()=>{confirmed.checked=false;page=0;minute=null;drawDanmaku();};confirmed.onchange=drawDanmaku;
+    const controls=el('div',undefined,'row'),read=button('读取本场弹幕',async()=>{if(busy)return;busy=true;read.disabled=true;notice.textContent='正在读取弹幕…';try{const result=await engine.danmaku(liveKey,snapshot.token);if(closed)return;rows=result.rows;page=0;minute=null;notice.textContent=`读取 ${rows.length} 条，跳过 ${result.skipped} 条。缺失用户名显示“未提供”。`;drawDanmaku();}catch(e){if(!closed)reportAt(read,e.message);}finally{busy=false;read.disabled=false;}},actionSlot(controls));
+    const file=el('input');file.type='file';file.accept='.ass,.ssa';file.setAttribute('aria-label','导入 ASS 弹幕文件');file.onchange=async()=>{const f=file.files[0];if(!f)return;try{assert(f.size<=8*1024*1024,'文件超过 8 MiB');const result=parseDanmakuASS(await f.text());if(closed)return;rows=result.rows;page=0;minute=null;notice.textContent=`导入 ${rows.length} 条，跳过 ${result.skipped} 条。`;drawDanmaku();}catch(e){reportAt(file,e.message);}};actionSlot(controls).append(file);
+    const calibration=el('details'),calibrationTitle=el('summary','时间校准（可选）'),origin=el('input');origin.type='number';origin.step='1';origin.value='0';origin.style.width='100px';origin.setAttribute('aria-label','ASS 零点相对开播秒数');const originLabel=el('label','ASS 零点相对开播（秒，可为负）：');originLabel.append(origin);calibrationTitle.style.cursor='pointer';calibration.append(calibrationTitle,originLabel);
+    calibration.append(el('p','默认偏移 0 秒。正数推迟弹幕，负数提前。调整只影响后续切分，已有切点可先用“重置本次调整”清除。'+(session.missingSeconds?'本场录像有缺口，固定偏移可能无法对齐所有弹幕。':''),'note'));
+    origin.oninput=()=>{
+      calibrationTitle.textContent='时间校准（可选）'+(!origin.validity.valid?' · 请输入整数秒':Number(origin.value)?' · '+origin.value+' 秒':'');
+      page=0;minute=null;drawDanmaku();
+    };
     const highlights=el('div',undefined,'row'),before=el('input'),after=el('input'),topic=el('input');
     for(const [input,label,value]of [[before,'弹幕前（秒）','60'],[after,'弹幕后（秒）','30']]){input.type='number';input.min='0';input.max=String(CHUNK);input.step='1';input.value=value;input.style.width='90px';input.setAttribute('aria-label',label);const l=el('label',label);l.append(input);highlights.append(l);}
     topic.type='text';topic.placeholder='专题主题，如：通过第三关';topic.setAttribute('aria-label','专题主题');highlights.append(topic);
@@ -2448,7 +2451,7 @@
         const target=added[0]||axis.querySelector('.boundary');
         target.classList.add('first-cut');
         const summary='命中 '+result.hits+' 个时间点，新增 '+added.length+' 个切点，共 '+cuts.length+' 段。';
-        hover.textContent=summary+(confirmed.checked?'':'已按 ASS 零点偏移 '+shift+' 秒切分，请核对弹幕与录像时间。');
+        hover.textContent=summary;
         notice.textContent='';
         target.scrollIntoView({block:'center',inline:'center'});
       }catch(error){
@@ -2465,8 +2468,8 @@
     button('只取命中前后片段',e=>divide(true,e.currentTarget),actionSlot(highlights));
     keywordLine.append(offsetLine,highlights);
     const singleCut=el('div',undefined,'single-cut');
-    singleCut.append(el('strong','逐条拆出片段'),confirmLabel,el('small','勾选后可使用下方每条弹幕的“拆出片段”，时长和主题沿用上方设置。','note'));
-    function mapping(){const n=Number(origin.value);assert(origin.value.trim()&&Number.isSafeInteger(n),'时间偏移必须为整数秒');return n;}
+    singleCut.append(el('strong','逐条拆出片段'),el('small','时长和主题沿用上方设置。','note'));
+    function mapping(){const n=Number(origin.value);assert(!origin.validity.badInput&&Number.isSafeInteger(n),'时间偏移必须为整数秒');return n;}
     function drawDanmaku(){
       bar.replaceChildren();list.replaceChildren();pager.replaceChildren();let shift;try{shift=mapping();}catch(e){reportAt(origin,e.message);return;}
       const terms=keywordTerms(keywords.value);list.scrollTop=0;
@@ -2485,8 +2488,8 @@
       const q=search.value.toLocaleLowerCase(),filtered=matches.map(r=>({...r,relative:r.offset+shift})).filter(r=>(minute===null||Math.floor(r.relative/60)===minute)&&(!q||(r.user+' '+r.text).toLocaleLowerCase().includes(q)));page=Math.min(page,Math.max(0,Math.ceil(filtered.length/50)-1));
       const table=el('table'),head=el('tr');for(const label of ['开播后时间','用户','弹幕','专题片段'])head.append(el('th',label));table.append(head);
       for(const row of filtered.slice(page*50,page*50+50)){const tr=el('tr'),at=row.relative;tr.append(el('td',at<0?'-'+cutClock(-at):cutClock(at)),el('td',row.user),messageCell(row.text));const td=el('td'),b=button('拆出片段',()=>{
-        try{assert(confirmed.checked,'请先核对时间对应');const pre=Number(before.value),post=Number(after.value);assert(before.value!==''&&after.value!==''&&Number.isInteger(pre)&&Number.isInteger(post)&&pre>=0&&post>=0&&pre+post>0,'前后时长必须为非负整数，总长度大于零');const absolute=session.start+Math.floor(at),index=cuts.findIndex(c=>absolute>=c.start&&absolute<c.end);assert(index>=0,'此弹幕不在当前待投稿片段内');const c=cuts[index],start=Math.max(c.start,absolute-pre),end=Math.min(c.end,absolute+post);const next=splitAround(cuts,index,start,end,topic.value);validateCuts(session,next,true);cuts=next;drawCuts();notice.textContent=`已拆出 ${cutClock(start-session.start)}–${cutClock(end-session.start)}${start>absolute-pre||end<absolute+post?'（已截断到当前段边界）':''}。请核对分段，应用后仍需确认投稿。`;}catch(e){reportAt(b,e.message);}
-      },td);b.disabled=!confirmed.checked||at<0||at>=session.end-session.start;tr.append(td);table.append(tr);}list.append(table);if(!filtered.length)list.append(el('p','暂无匹配弹幕。可读取本场弹幕或导入 ASS。'));
+        try{const pre=Number(before.value),post=Number(after.value);assert(before.value!==''&&after.value!==''&&Number.isInteger(pre)&&Number.isInteger(post)&&pre>=0&&post>=0&&pre+post>0,'前后时长必须为非负整数，总长度大于零');const absolute=session.start+Math.floor(at),index=cuts.findIndex(c=>absolute>=c.start&&absolute<c.end);assert(index>=0,'此弹幕不在当前待投稿片段内');const c=cuts[index],start=Math.max(c.start,absolute-pre),end=Math.min(c.end,absolute+post);const next=splitAround(cuts,index,start,end,topic.value);validateCuts(session,next,true);cuts=next;drawCuts();notice.textContent=`已拆出 ${cutClock(start-session.start)}–${cutClock(end-session.start)}${start>absolute-pre||end<absolute+post?'（已截断到当前段边界）':''}。当前仅修改草稿。`;}catch(e){reportAt(b,e.message);}
+      },td);b.disabled=at<0||at>=session.end-session.start;tr.append(td);table.append(tr);}list.append(table);if(!filtered.length)list.append(el('p','暂无匹配弹幕。可读取本场弹幕或导入 ASS。'));
       const prev=button('上一页',()=>{page--;drawDanmaku();},pager);prev.disabled=page===0;pager.append(el('span',`${filtered.length} 条 · 第 ${page+1}/${Math.max(1,Math.ceil(filtered.length/50))} 页${minute===null?'':' · '+cutClock(minute*60)}`));const next=button('下一页',()=>{page++;drawDanmaku();},pager);next.disabled=(page+1)*50>=filtered.length;
     }
     function boundary(index,field){
