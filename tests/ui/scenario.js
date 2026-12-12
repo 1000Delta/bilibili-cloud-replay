@@ -171,9 +171,12 @@
     check(t().querySelectorAll('.segment').length===3,'two keyword hits split at both timestamps');
     t().querySelector('.publish-cut').click();
     check(!t().querySelector('.append-replay').checked,'default replay is opt in');
+    check(!t().querySelector('.highlight-prefix').checked,'manual title prefix is off by default');
+    t().querySelector('.highlight-prefix').click();
     t().querySelector('.append-replay').click();
     tb('应用分段并重新确认投稿').click();for(let i=0;i<20&&!applied;i++)await tick();check(applied?.keys.length===3&&applied.keys.includes(made.clips[0].key)&&applied.plan.clips.filter(c=>c.manual).every(c=>c.start>=start+120)&&!timingLayer,'apply closes editor with revised draft');check(posts===manuscriptPosts,'cut editor performs no publication or manuscript writes');
     plan=applied.plan;invalid=false;chosen.clear();applied.keys.forEach(key=>chosen.add(key));
+    check(plan.clips.every(c=>c.title.startsWith('【直播切片】')===!!c.manual),'optional title prefix applies exclusively to manual clips');
     engine.randomCover=async()=>{throw Error('synthetic preview only');};
     await review();await tick();
     check([...reviewUI().querySelectorAll('.review-list h4')].map(h=>h.textContent).join(',')==='手动切片 · 2 段,默认分段回放 · 1 段','review separates overlapping highlights from the replay');

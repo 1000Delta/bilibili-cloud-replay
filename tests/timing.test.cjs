@@ -10,6 +10,18 @@ test('keyword cuts use calibrated text hits, deduplicate seconds and respect rec
  assert.throws(()=>C.keywordCuts(cuts,rows,session,'空白',5));
 });
 
+test('manual titles opt into one prefix and preserve the date and sequence when truncated',async()=>{
+ const {engine,key,session,draft}=fixture();
+ const first=await engine.planHighlights('original',[key],session.liveKey,draft,true);
+ assert.equal(first.plan.clips.find(c=>c.manual).title,'主题 '+C.date(session.start)+' 02');
+ const topic='【直播切片】'+'专题'.repeat(50);
+ const next=await engine.planHighlights(first.plan.token,[key],session.liveKey,[{...draft[0],topic}],true,true);
+ const manual=next.plan.clips.find(c=>c.manual);
+ assert.equal(manual.title,C.title(topic,session.start,1));
+ assert.equal(manual.title.length,80);
+ assert.equal(next.plan.clips.find(c=>!c.manual).title,'主题 '+C.date(session.start)+' 01');
+});
+
 test('manual and default posts can cover identical times and reconcile separately',async()=>{
  const f=fixture(),{engine,session}=f,submitted=[];
  f.env.csrf=()=> 'a'.repeat(32);

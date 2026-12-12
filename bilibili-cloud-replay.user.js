@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.12.0
+// @version      0.12.1
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -234,7 +234,8 @@
     const groups=new Map(),suffix=/^(.*) (0[1-9]|[1-9]\d)$/;
     const ordered=clips.slice().sort((a,b)=>a.broadcastStart-b.broadcastStart||a.liveKey.localeCompare(b.liveKey)||a.start-b.start||a.end-b.end);
     for(const c of ordered){
-      let prefix=title(c.topic,c.broadcastStart,1).slice(0,-3);
+      const heading=c.manual&&c.highlightPrefix&&!c.topic.startsWith('【直播切片】')?'【直播切片】'+c.topic:c.topic;
+      let prefix=title(heading,c.broadcastStart,1).slice(0,-3);
       const old=ledger.tasks[c.key],saved=old?.attempts>0&&['sending','unknown','accepted','processing','posted'].includes(old.state)&&suffix.exec(old.automaticTitle||old.clip?.automaticTitle||old.clip?.title||'');
       if(saved){prefix=saved[1];c.fixedSequence=Number(saved[2]);}
       const list=groups.get(prefix)||[];list.push(c);groups.set(prefix,list);
@@ -626,7 +627,7 @@
       assert(data?.ass_url,'此场未提供弹幕文件（可能尚未生成或无权限）');
       const result=parseDanmakuASS(await this.env.readASS(data.ass_url));assert(this.snapshot===snapshot&&this.scannedAccount()===snapshot.uid,'计划或账号已改变');return result;
     }
-    async planHighlights(token,keys,liveKey,drafts,includeDefaults){
+    async planHighlights(token,keys,liveKey,drafts,includeDefaults,highlightPrefix=false){
       const snapshot=this.snapshot;
       assert(snapshot?.token===token&&this.env.now()-snapshot.created<900,'计划已过期，请重新扫描');
       return this.env.lock(snapshot.uid,async()=>{
@@ -645,13 +646,13 @@
           const task=ledger.tasks[key];
           assert(!task?.attempts||task.state==='retry_ready','该手动切片已有提交记录，请取消勾选或先核对任务');
           const cover=originals[0].defaultCover||originals[0].cover;
-          return {key,manual:true,liveKey,broadcastStart:session.start,broadcastEnd:session.end,
+          return {key,manual:true,highlightPrefix,liveKey,broadcastStart:session.start,broadcastEnd:session.end,
             start:c.start,end:c.end,topic:c.topic.trim(),cover,defaultCover:cover,state:'ready',blocked:false};
         });
         const rows=this.dedupRows(snapshot.uid,ledger);
         const replay=includeDefaults?defaults.filter(c=>c.liveKey===liveKey&&!c.blocked&&!BLOCKED.has(ledger.tasks[c.key]?.state)&&!remoteConflict(c,rows)):[];
         assert(clips.length||replay.length,'请至少选择一段可投稿的录像');
-        for(const clip of clips)clip.topic=clip.topic.replace(/ · 切片$/u,'').slice(0,61).trimEnd()+' · 切片';
+        assignDailyNumbers(defaults.map(c=>({...c})),ledger,rows);
         assignDailyNumbers(clips,ledger,rows);
         const rest=snapshot.clips.filter(c=>!c.manual||c.liveKey!==liveKey);
         await this.write(snapshot.uid,ledger);
@@ -2334,9 +2335,13 @@
     appendReplay.type='checkbox';appendReplay.disabled=!defaults.length;appendReplay.checked=!!defaults.length&&original.some(c=>c.manual)&&defaults.some(c=>selectedKeys.includes(c.key));appendReplay.onchange=()=>drawCuts(false);
     appendReplay.className='append-replay';
     replayLabel.append(appendReplay,document.createTextNode(' 追加投稿默认分段回放（本场可投 '+defaults.length+' 段）'));
-    actions.append(count,replayLabel);
+    const prefixChoice=el('input'),prefixLabel=el('label');
+    prefixChoice.type='checkbox';prefixChoice.className='highlight-prefix';
+    prefixChoice.checked=original.some(c=>c.manual&&c.highlightPrefix);
+    prefixLabel.append(prefixChoice,document.createTextNode(' 手动切片标题加【直播切片】前缀'));
+    actions.append(count,prefixLabel,replayLabel);
     button('取消调整',close,actions);button('重置本次调整',()=>{cuts=original.map(c=>({start:c.start,end:c.end,topic:c.topic}));drawCuts();},actions);
-    const apply=button('应用分段并重新确认投稿',async()=>{if(busy||closed)return;busy=true;apply.disabled=true;try{const result=await engine.planHighlights(snapshot.token,original.map(c=>c.key),liveKey,structuredClone(cuts),appendReplay.checked);if(closed)return;busy=false;close();onApplied(result);}catch(e){notice.textContent=e.message;}finally{busy=false;apply.disabled=false;}},actions);apply.className='primary';
+    const apply=button('应用分段并重新确认投稿',async()=>{if(busy||closed)return;busy=true;apply.disabled=true;try{const result=await engine.planHighlights(snapshot.token,original.map(c=>c.key),liveKey,structuredClone(cuts),appendReplay.checked,prefixChoice.checked);if(closed)return;busy=false;close();onApplied(result);}catch(e){notice.textContent=e.message;}finally{busy=false;apply.disabled=false;}},actions);apply.className='primary';
     actions.classList.add('sticky-actions');dialog.append(heading,intro,timeline,el('h4','片段详情'),segments,el('h4','弹幕素材'),controls,calibration,highlights,keywordLine,filter,list,pager,notice,actions);dialog.oncancel=e=>{e.preventDefault();close();};shadow.append(style,dialog);document.body.append(layer);drawCuts();drawDanmaku();dialog.showModal();
   }
   async function review(preservedDrafts={}){
@@ -2356,7 +2361,7 @@
     let closed=false,running=false,started=false,stopRequested=false,session;try{session=engine.beginReview(snapshot.token,keys);}catch(error){message(error.message,true);return;}const entries=[],dialog=el('dialog'),body=el('div',undefined,'review'),disposeZoom=installFrameZoom(dialog);
     body.append(el('h3',`确认投稿 ${clips.length} 段`),el('p',`使用当前账号 ${snapshot.uid} 向B站投稿。可逐段修改标题、补充主题，请核对标题、时间和封面；将按窗口顺序逐段发布，失败先跳过，成功后视频可能公开可见。`),el('p','默认使用自动标题，可保留日期、序号并补充本段主题。封面时间自动保存；临时图片在确认后先上传为稳定地址，再投稿。随机取帧不会投稿，标题首尾空格会去除。','note'));
     const tools=el('div',undefined,'cover-tools'),progress=el('span','','cover-progress');button('全部使用默认封面',()=>{for(const entry of entries)useDefault(entry);},tools);tools.append(progress);body.append(tools);
-    const timingButtons=[];for(const liveKey of new Set(clips.map(c=>c.liveKey))){const b=button('弹幕与切片 · '+(snapshot.sessions.find(s=>s.liveKey===liveKey)?.topic||liveKey),()=>{if(started||running)return;timingEditor(snapshot,liveKey,keys,result=>{const drafts=Object.fromEntries(entries.filter(e=>result.plan.clips.some(c=>c.key===e.clip.key&&c.topic===e.clip.topic)).map(e=>[e.clip.key,e.titleInput.value]));close();plan=result.plan;for(const c of clips.filter(c=>c.liveKey===liveKey))chosen.delete(c.key);for(const key of result.keys)chosen.add(key);render();review(drafts);});},tools);timingButtons.push(b);}
+    const timingButtons=[];for(const liveKey of new Set(clips.map(c=>c.liveKey))){const b=button('弹幕与切片 · '+(snapshot.sessions.find(s=>s.liveKey===liveKey)?.topic||liveKey),()=>{if(started||running)return;timingEditor(snapshot,liveKey,keys,result=>{const drafts=Object.fromEntries(entries.filter(e=>result.plan.clips.some(c=>c.key===e.clip.key&&c.topic===e.clip.topic&&c.highlightPrefix===e.clip.highlightPrefix)).map(e=>[e.clip.key,e.titleInput.value]));close();plan=result.plan;for(const c of clips.filter(c=>c.liveKey===liveKey))chosen.delete(c.key);for(const key of result.keys)chosen.add(key);render();review(drafts);});},tools);timingButtons.push(b);}
     const transportLine=el('div',undefined,'cover-tools'),transportLabel=el('label','请求方式'),transportSelect=el('select');
     for(const [value,text]of [['page-fetch','页面 fetch（Network可见）'],['extension-http','扩展 HTTP（旧方式）']]){const option=el('option',text);option.value=value;transportSelect.append(option);}
     transportSelect.value=env.transport();transportSelect.onchange=()=>{if(running)return;GM_setValue('request-mode-v1',transportSelect.value);requestHint.textContent=transportSelect.value==='page-fetch'?'F12 → Network → Fetch/XHR，筛选 AnchorPublishVideoSlice；不会自动切换请求方式。':'扩展后台HTTP请求，页面Network可能看不到。可在下方查看脱敏记录。';};
