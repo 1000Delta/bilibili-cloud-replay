@@ -1,4 +1,62 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),C=require('../bilibili-cloud-replay.user.js');
+test('keyword cuts use calibrated text hits, deduplicate seconds and respect recording gaps',()=>{
+ const session={start:100,ranges:[[100,200],[230,400]]};
+ const cuts=session.ranges.map(([start,end])=>({start,end,topic:'合成场次'}));
+ const rows=[{offset:5,user:'GG',text:'跳过'},...[40,40.8,50,105,130].map(offset=>({offset,text:'gg'}))];
+ const split=C.keywordCuts(cuts,rows,session,'过关，GG',5);
+ assert.deepEqual(split.cuts.map(c=>c.start),[100,145,155,230,235]);
+ const window=C.keywordCuts(cuts,rows,session,'GG',5,{before:30,after:60,topic:'过关'});
+ assert.deepEqual(window.cuts.map(c=>[c.start,c.end]),[[115,200],[230,295]]);
+ assert.throws(()=>C.keywordCuts(cuts,rows,session,'空白',5));
+});
+
+test('manual and default posts can cover identical times and reconcile separately',async()=>{
+ const f=fixture(),{engine,session}=f,submitted=[];
+ f.env.csrf=()=> 'a'.repeat(32);
+ f.env.request=async(url,p)=>{
+   if(url===C.ROUTES.published)return {http:200,json:{code:0,data:{list:submitted,total:submitted.length}}};
+   assert.equal(url,C.ROUTES.publish);
+   const id=String(100+submitted.length);
+   submitted.push({slice_id:id,av_title:p.av_title,start_tm:C.stamp(p.start_ts),end_tm:C.stamp(p.end_ts),av_status:2});
+   return {http:200,json:{code:0,data:{video_slice_id:id}}};
+ };
+ const result=await engine.planHighlights('original',[f.key],session.liveKey,f.draft,true);
+ assert.equal(result.keys.length,2);assert.equal(result.keys[1],f.key);
+ await engine.publish(result.keys,result.plan.token);
+ assert.equal(submitted.length,2);assert.notEqual(submitted[0].av_title,submitted[1].av_title);
+ await engine.reconcile();
+ assert.deepEqual(result.keys.map(key=>f.store.tasks[key].sliceId),['100','101']);
+ assert(result.keys.every(key=>f.store.tasks[key].state==='posted'));
+ await assert.rejects(engine.planHighlights(result.plan.token,[f.key],session.liveKey,f.draft,false));
+});
+
+test('a posted session can supply new highlights without resending the replay',async()=>{
+ const f=fixture(),{engine,session}=f;
+ const replay=engine.snapshot.clips[0];replay.blocked=true;replay.state='posted';
+ engine.rememberPublications('123',[{slice_id:'11',av_status:2,av_title:replay.title,start_tm:C.stamp(session.start),end_tm:C.stamp(session.end)}]);
+ const result=await engine.planHighlights('original',[f.key],session.liveKey,[{...f.draft[0],end:session.start+60}],true);
+ assert.equal(result.keys.length,1);assert(result.keys[0].startsWith('manual:'));
+ const clip=result.plan.clips.find(c=>c.manual);
+ assert.equal(C.remoteConflict(clip,engine.knownPublications('123')),null);
+ assert(C.remoteConflict({...clip,title:replay.title},engine.knownPublications('123')));
+ assert.equal(f.calls.length,0);
+});
+
+test('published clip lookup only reads streams for its matching replay',async()=>{
+ const f=fixture(),{engine,session}=f,calls=[];
+ const replay={live_key:session.liveKey,start_time:session.start,end_time:session.end,live_info:{title:'主题',cover:'https://i0.hdslb.com/bfs/live/mock.jpg'}};
+ const pub={slice_id:'77',av_title:'标题',av_status:2,start_tm:C.stamp(session.start),end_tm:C.stamp(session.end)};
+ f.env.request=async(url,p)=>{
+   calls.push(url);
+   const data=url===C.ROUTES.nav?{mid:123,isLogin:true}:url===C.ROUTES.replays?{replay_info:[replay],pagination:{total:1}}:
+     url===C.ROUTES.published?{list:[pub],total:1}:{list:[{start_time:session.start,end_time:session.end}]};
+   return {http:200,json:{code:0,data}};
+ };
+ const plan=await engine.scan({},{mode:'published',force:true,sourcePublication:C.publicationInfo(pub)});
+ assert.equal(plan.sessions[0].liveKey,session.liveKey);
+ assert.equal(calls.filter(url=>url===C.ROUTES.streams).length,1);
+ assert(plan.clips[0].blocked);
+});
 const ASS='[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:01:00.25,0:01:05.00,Default,测试用户,0,0,0,,{\\pos(1,2)}通过，第三关,好耶\\N😀\nDialogue: 0,0:00:03.00,0:00:05.00,Default,,0,0,0,,<img src=x>\nDialogue: 0,bad,0:00:05.00,Default,,0,0,0,,skip';
 function fixture(){
  let store={version:1,tasks:{}};const calls=[],start=1792760794,end=start+1000,liveKey='900000000000001002';

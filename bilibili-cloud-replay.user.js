@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.11.0
+// @version      0.12.0
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -166,6 +166,33 @@
     const c=cuts[index];assert(c&&Number.isInteger(start)&&Number.isInteger(end)&&start>=c.start&&end<=c.end&&end>start,'专题范围必须位于所选片段中');
     const pieces=[];if(c.start<start)pieces.push({...c,end:start});pieces.push({...c,start,end,topic:topic.trim()||c.topic});if(end<c.end)pieces.push({...c,start:end});return [...cuts.slice(0,index),...pieces,...cuts.slice(index+1)];
   }
+  function keywordCuts(cuts,rows,session,keyword,shift,window){
+    const terms=keyword.toLowerCase().split(/[,，、\n]+/).map(s=>s.trim()).filter(Boolean);
+    assert(terms.length,'请填写弹幕关键词');
+    const hits=new Set();
+    for(const row of rows){
+      const at=session.start+Math.floor(row.offset+shift);
+      if(terms.some(term=>row.text.toLowerCase().includes(term))&&cuts.some(c=>at>=c.start&&at<c.end))hits.add(at);
+    }
+    assert(hits.size,'当前片段范围内没有匹配的弹幕');
+    const times=[...hits].sort((a,b)=>a-b),next=[];
+    if(window){
+      const {before,after,topic}=window;
+      assert([before,after].every(n=>Number.isInteger(n)&&n>=0)&&before+after>0,'请填写有效的前后秒数');
+      for(const [a,b] of merge(cuts.map(c=>[c.start,c.end]))){
+        const ranges=times.filter(t=>t>=a&&t<b).map(t=>[Math.max(a,t-before),Math.min(b,t+after)]).filter(([s,e])=>s<e);
+        for(const [start,end] of merge(ranges)){
+          const original=cuts.find(c=>start>=c.start&&start<c.end);
+          for(let s=start;s<end;s+=CHUNK)next.push({start:s,end:Math.min(end,s+CHUNK),topic:topic.trim()||original.topic});
+        }
+      }
+    }else for(const cut of cuts){
+      let start=cut.start;
+      for(const end of times)if(end>start&&end<cut.end){next.push({...cut,start,end});start=end;}
+      next.push({...cut,start});
+    }
+    return {hits:times.length,cuts:validateCuts(session,next,true)};
+  }
   function assURL(raw) {
     const u=new URL(raw);assert(u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&/(^|\.)hdslb\.com$/.test(u.hostname),'弹幕下载地址不在 HTTPS 官方 CDN 白名单');return u;
   }
@@ -235,7 +262,7 @@
         // An existing differently-sized cut belongs to its largest overlap,
         // never to every clip it touches (e.g. an encoder's 1-second overhang).
         let best=null,overlap=0;
-        for(const c of list){if(Object.hasOwn(group.byClip,c.key))continue;const amount=Math.max(0,Math.min(c.end,e)-Math.max(c.start,s));if(amount>overlap){best=c;overlap=amount;}}
+        for(const c of list){if(c.manual||r.manual||Object.hasOwn(group.byClip,c.key))continue;const amount=Math.max(0,Math.min(c.end,e)-Math.max(c.start,s));if(amount>overlap){best=c;overlap=amount;}}
         if(best)reserve(best,n);
       }
       for(const c of list){
@@ -318,6 +345,11 @@
     assert(row&&Number.isInteger(ts)&&ts>=clip.start&&ts<clip.end&&row.url,'未取得本片段内可用关键帧，请重试或选择默认封面');
     return {url:coverURL(row.url),ts,requested,source:'random'};
   }
+  function markManualRows(rows,ledger){
+    const ids=new Set(Object.values(ledger.tasks).filter(t=>t.clip?.manual&&t.sliceId&&t.attempts).map(t=>String(t.sliceId)));
+    for(const row of rows)if(ids.has(rowID(row)))row.manual=true;
+    return rows;
+  }
   function remoteConflict(clip, rows, old={}) {
     const ownsID=!!old.sliceId&&Number(old.attempts)>0;
     const ordered=ownsID?[...rows].sort((a,b)=>Number(rowID(b)===old.sliceId)-Number(rowID(a)===old.sliceId)):rows;
@@ -325,7 +357,7 @@
       const state=Number(r.av_status), id=rowID(r), [s,e]=rowRange(r);
       if (state===3 && old.ignoreFailedIDs?.includes(id)) continue;
       const sameID=ownsID && old.sliceId===id;
-      const interval=Number.isFinite(s)&&Number.isFinite(e)&&overlaps(clip.start,clip.end,s,e);
+      const interval=!clip.manual&&!r.manual&&Number.isFinite(s)&&Number.isFinite(e)&&overlaps(clip.start,clip.end,s,e);
       const sameTitle=r.av_title===clip.title;
       if(sameID || interval || sameTitle) {
         const exact=s===clip.start && e===clip.end && sameTitle;
@@ -482,8 +514,28 @@
       }
     }
     dedupRows(uid,ledger,excludeKey) {
-      const local=Object.entries(ledger.tasks).filter(([key,t])=>key!==excludeKey&&Number(t.attempts)>0&&t.clip&&['sending','unknown','accepted','processing','posted'].includes(t.state)).map(([key,t])=>({slice_id:t.sliceId||'local:'+key,av_status:t.state==='posted'?2:0,av_title:t.approvedTitle||t.clip.title,start_tm:stamp(t.clip.start),end_tm:stamp(t.clip.end)}));
-      return [...this.knownPublications(uid),...local];
+      const local=Object.entries(ledger.tasks).filter(([key,t])=>key!==excludeKey&&Number(t.attempts)>0&&t.clip&&['sending','unknown','accepted','processing','posted'].includes(t.state)).map(([key,t])=>({manual:!!t.clip.manual,slice_id:t.sliceId||'local:'+key,av_status:t.state==='posted'?2:0,av_title:t.approvedTitle||t.clip.title,start_tm:stamp(t.clip.start),end_tm:stamp(t.clip.end)}));
+      return markManualRows([...this.knownPublications(uid),...local],ledger);
+    }
+    async lookupReplay(pub,checkCurrent){
+      const matches=[];
+      for(let page=1;page<=MAX_PAGES;page++){
+        checkCurrent();
+        const result=await this.listPage('replays',page,30);
+        for(const replay of result.rows){
+          if(pub.liveKey){
+            if(replay.live_key===pub.liveKey)return replay;
+          }else if(Number.isFinite(pub.start)&&Number.isFinite(pub.end)&&pub.end>pub.start&&
+            replay.start_time<=pub.start&&replay.end_time>=pub.end)matches.push(replay);
+        }
+        if(page*30>=result.total){
+          assert(matches.length<=1,'有多个候选场次，请在直播场次中选择');
+          assert(matches.length,'未找到可用的来源回放，录像可能已过期');
+          return matches[0];
+        }
+        await this.env.sleep(200);
+      }
+      throw new Error('回放分页超过上限，请从直播场次进入');
     }
     async scan(topics={},options={}) {
       const ticket=options.accountTicket||await this.prepareScan();assert(ticket===this.scanTicket&&ticket.uid===this.verifiedUID,'扫描账号凭据已失效，请重试');this.scanTicket=null;const uid=ticket.uid;
@@ -498,6 +550,10 @@
         const publishedPage=options.publishedPage??page,publishedSize=options.publishedPageSize??20;
         let rows=await this.publicationPage(uid,publishedPage,publishedSize,!!options.force);const replays=replayPage.rows;
         checkCurrent();if(options.mode==='published')options.validatePage?.('published',this.publicationCheck.pages?.[`${publishedSize}:${publishedPage}`]||rows.slice((publishedPage-1)*publishedSize,publishedPage*publishedSize));
+        if(options.sourcePublication){
+          const replay=await this.lookupReplay(options.sourcePublication,checkCurrent);
+          checkCurrent();replays.push(replay);
+        }
         let cache={};
         try {cache=await this.env.cacheRead?.(uid)||{};}catch(_) {}
         if(cache.policy!==CACHE_POLICY||cache.uid!==uid)cache={};
@@ -540,7 +596,7 @@
           for(const session of sessions)if(session.ranges)session.coverage=sessionCoverage(session.ranges,rows,this.publicationCheck.complete);
           preview();
         });
-        checkCurrent();sessions.sort((a,b)=>a.start-b.start);clips.sort((a,b)=>a.broadcastStart-b.broadcastStart||a.start-b.start);
+        markManualRows(rows,ledger);checkCurrent();sessions.sort((a,b)=>a.start-b.start);clips.sort((a,b)=>a.broadcastStart-b.broadcastStart||a.start-b.start);
         for(const session of sessions)if(session.ranges)session.coverage=sessionCoverage(session.ranges,rows,this.publicationCheck.complete);
         // Partial-page titles are previews, not durable numbering reservations.
         assignDailyNumbers(clips,this.publicationCheck.complete?ledger:structuredClone(ledger),rows);
@@ -570,6 +626,41 @@
       assert(data?.ass_url,'此场未提供弹幕文件（可能尚未生成或无权限）');
       const result=parseDanmakuASS(await this.env.readASS(data.ass_url));assert(this.snapshot===snapshot&&this.scannedAccount()===snapshot.uid,'计划或账号已改变');return result;
     }
+    async planHighlights(token,keys,liveKey,drafts,includeDefaults){
+      const snapshot=this.snapshot;
+      assert(snapshot?.token===token&&this.env.now()-snapshot.created<900,'计划已过期，请重新扫描');
+      return this.env.lock(snapshot.uid,async()=>{
+        const ledger=await this.load(snapshot.uid);
+        assert(this.snapshot===snapshot&&this.scannedAccount()===snapshot.uid,'计划或账号已改变');
+        const session=snapshot.sessions.find(s=>s.liveKey===liveKey);
+        const originals=snapshot.clips.filter(c=>c.liveKey===liveKey&&keys.includes(c.key));
+        assert(session&&!session.error&&originals.length,'此场没有可用录像');
+        const ranges=merge(originals.map(c=>[c.start,c.end]));
+        const defaults=snapshot.clips.filter(c=>!c.manual);
+        const selected=drafts.filter(c=>c.publish!==false);
+        const cuts=selected.length?validateCuts(session,selected):[];
+        const clips=cuts.map(c=>{
+          assert(ranges.some(([a,b])=>c.start>=a&&c.end<=b),'请在选中的录像范围内切片');
+          const key='manual:'+liveKey+':'+c.start+':'+c.end;
+          const task=ledger.tasks[key];
+          assert(!task?.attempts||task.state==='retry_ready','该手动切片已有提交记录，请取消勾选或先核对任务');
+          const cover=originals[0].defaultCover||originals[0].cover;
+          return {key,manual:true,liveKey,broadcastStart:session.start,broadcastEnd:session.end,
+            start:c.start,end:c.end,topic:c.topic.trim(),cover,defaultCover:cover,state:'ready',blocked:false};
+        });
+        const rows=this.dedupRows(snapshot.uid,ledger);
+        const replay=includeDefaults?defaults.filter(c=>c.liveKey===liveKey&&!c.blocked&&!BLOCKED.has(ledger.tasks[c.key]?.state)&&!remoteConflict(c,rows)):[];
+        assert(clips.length||replay.length,'请至少选择一段可投稿的录像');
+        for(const clip of clips)clip.topic=clip.topic.replace(/ · 切片$/u,'').slice(0,61).trimEnd()+' · 切片';
+        assignDailyNumbers(clips,ledger,rows);
+        const rest=snapshot.clips.filter(c=>!c.manual||c.liveKey!==liveKey);
+        await this.write(snapshot.uid,ledger);
+        assert(this.snapshot===snapshot&&this.scannedAccount()===snapshot.uid,'计划或账号已改变');
+        this.coverOptions.clear();this.reviewSession=null;
+        this.snapshot={...snapshot,clips:[...rest,...clips],token:crypto.randomUUID()};
+        return {plan:this.snapshot,keys:[...clips,...replay].map(c=>c.key)};
+      });
+    }
     async reviseCuts(token,keys,liveKey,drafts) {
       const snapshot=this.snapshot;assert(snapshot?.token===token&&this.env.now()-snapshot.created<900,'计划已过期，请重新扫描');assert(this.scannedAccount()===snapshot.uid,'登录账号已改变');
       return this.env.lock(snapshot.uid,async()=>{
@@ -593,7 +684,7 @@
       return this.env.lock(plan.uid,async()=>{
         await this.ensurePublications(plan.uid);
         assert(this.snapshot===plan&&this.scannedAccount()===plan.uid,'计划或账号已改变，请重新确认');
-        const ledger=await this.load(plan.uid),rows=this.knownPublications(plan.uid),clips=structuredClone(plan.clips),sessions=structuredClone(plan.sessions);
+        const ledger=await this.load(plan.uid),rows=markManualRows(this.knownPublications(plan.uid),ledger),clips=structuredClone(plan.clips),sessions=structuredClone(plan.sessions);
         assignDailyNumbers(clips,ledger,rows);
         for(const clip of clips){
           const old=ledger.tasks[clip.key]||{};
@@ -723,7 +814,7 @@
           this.notify({stage:'submit',text:`投稿队列 · ${index+1}/${selected.length}`,done:index,total:selected.length,title:c.title});
           assert(this.scannedAccount()===plan.uid,'登录账号已改变，停止投稿');
           const old=ledger.tasks[c.key]||{};if(BLOCKED.has(old.state))continue;
-          const known=this.knownPublications(plan.uid),conflict=remoteConflict(c,known,old);
+          const known=markManualRows(this.knownPublications(plan.uid),ledger),conflict=remoteConflict(c,known,old);
           if(conflict) {ledger.tasks[c.key]={...old,...conflict,clip:c};await this.write(plan.uid,ledger);continue;}
           assert(!remoteConflict(c,this.dedupRows(plan.uid,ledger,c.key).slice(known.length),old),'本地已有已受理或结果不明的同名/重叠片段，请修改标题或核对');
           // The scan already obtained available ranges; do not repeat GetSliceStream here.
@@ -760,7 +851,7 @@
     async reconcile() {
       const uid=this.scannedAccount();
       return this.env.lock(uid,async()=>{
-        const ledger=await this.load(uid),rows=await this.list('published');this.rememberPublications(uid,rows);
+        const ledger=await this.load(uid),rows=markManualRows(await this.list('published'),ledger);this.rememberPublications(uid,rows);
         if(this.snapshot?.uid===uid&&this.snapshot.publicationsComplete===false){
           assignDailyNumbers(this.snapshot.clips,ledger,rows);
           for(const clip of this.snapshot.clips){const old=ledger.tasks[clip.key];if(old?.attempts>0&&typeof old.approvedTitle==='string'){clip.automaticTitle=clip.title;clip.title=old.approvedTitle;}else if(old)old.clip=clip;}
@@ -786,7 +877,8 @@
       return this.env.lock(uid,async()=>{
         const ledger=await this.load(uid),rows=this.knownPublications(uid),updates=[];
         for(const key of keys){
-          const task=ledger.tasks[key],clip=plan.clips.find(c=>c.key===key);
+          const task=ledger.tasks[key];
+          const clip=plan.clips.find(c=>c.key===key)|| (task?.clip?.manual&&plan.sessions.some(s=>s.liveKey===task.clip.liveKey&&s.ranges?.some(([a,b])=>a<=task.clip.start&&b>=task.clip.end))?task.clip:null);
           assert(task&&['remote_failed','rejected','duplicate'].includes(task.state)&&Number(task.attempts)>0,'只能重置有提交记录且明确失败的任务');
           assert(clip&&!clip.planConflict,'片段已过期或存在固定编号冲突，请重新扫描核对');
           // Reuse the initial snapshot and local accepted tasks; no per-reset list request.
@@ -816,7 +908,7 @@
       ban_list:(data.ban_list||[]).map(x=>({start_time:x.start_time,end_time:x.end_time}))};
   }
   function sessionCoverage(ranges,rows,complete=true) {
-    const count=statuses=>merge(rows.filter(r=>statuses.includes(Number(r.av_status))).map(r=>[time(r.start_tm),time(r.end_tm)]).filter(r=>r.every(Number.isFinite)&&r[1]>r[0]))
+    const count=statuses=>merge(rows.filter(r=>!r.manual&&statuses.includes(Number(r.av_status))).map(r=>[time(r.start_tm),time(r.end_tm)]).filter(r=>r.every(Number.isFinite)&&r[1]>r[0]))
       .reduce((n,r)=>n+ranges.reduce((m,a)=>m+Math.max(0,Math.min(a[1],r[1])-Math.max(a[0],r[0])),0),0);
     const total=ranges.reduce((n,r)=>n+r[1]-r[0],0),posted=count([2]),covered=count([1,2]);
     return {total,posted,covered,status:total&&posted>=total?'已投稿':total&&covered>=total?'处理中':covered>0?'部分已投稿':complete?'未投稿':'待完整核对'};
@@ -1473,7 +1565,7 @@
       }return changed;}
     };
   }
-  const core={suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
+  const core={keywordCuts,suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
   if(typeof module==='object'&&module.exports) {module.exports=core;return;}
   if(window.top!==window.self) return;
   const env={
@@ -1986,7 +2078,7 @@
   }
   function renderBusy() {
     if(!root)return;for(const n of root.querySelectorAll('.request-interval')){n.value=String(env.interval());n.disabled=active||!!reviewLayer?.isConnected;}const transport=root.querySelector('.request-transport');if(transport){transport.value=env.transport();transport.disabled=active||!!reviewLayer?.isConnected;}
-    for(const b of root.querySelectorAll('[data-work]'))b.disabled=active;for(const b of root.querySelectorAll('.reset-task'))b.disabled=active||invalid;
+    for(const b of root.querySelectorAll('[data-work]'))b.disabled=active;for(const b of root.querySelectorAll('.reset-task,.open-timing'))b.disabled=active||invalid;
     for(const n of root.querySelectorAll('.session input,.clip input'))n.disabled=active||n.dataset.blocked==='true';
     root.querySelector('.stop').disabled=!batchActive;
     renderStats();
@@ -2005,6 +2097,7 @@
     uid=account;
     let saved;try{saved=JSON.parse(GM_getValue('topics-v2-'+uid,'{}'));}catch(_){saved={};}Object.assign(topics,saved);
     const retainKeys=[...chosen];
+    if(context.mode==='published')for(const c of plan?.clips||[])if(!c.manual)retainKeys.push(c.key);
     const validatePage=(mode,rows)=>{
       const normalized=mode==='replays'?rows.map(r=>({liveKey:r.live_key,originalTopic:(r.live_info?.title||'').trim(),start:r.start_time,displayStart:Number(r.live_info?.live_time)||r.start_time})):rows.map(publicationInfo);
       const matches=mode==='replays'?context.cards.map(card=>matchSession(normalized,card.title,card.created)):context.cards.map(card=>matchPublishedCard(normalized,card));
@@ -2039,6 +2132,7 @@
       const summary=el('summary'),left=el('div'),numbers=clips.map(c=>c.sequence),span=numbers.length?` · 序号${String(Math.min(...numbers)).padStart(2,'0')}–${String(Math.max(...numbers)).padStart(2,'0')}`:'';left.append(el('strong',s.topic),el('small',`${stamp(s.start)} · ${clips.length}段${span}`));summary.append(left,publicationBadge(s.error?'暂不可投稿':s.coverage?.status||'状态待核对',sessionPublications(s)));box.append(summary);
       const body=el('div',undefined,'session-body');
       const line=el('div',undefined,'session-actions'),group=el('label');
+      addTimingButton(line,s);
       const allSelected=available.length>0&&available.every(c=>chosen.has(c.key));
       group.append(checkedInput(`选择本场 ${s.topic} ${stamp(s.start)}`,on=>{for(const c of available)on?chosen.add(c.key):chosen.delete(c.key);renderPlan();renderStats();},!available.length,allSelected),document.createTextNode('选择本场'));line.append(group,el('span',`开播日期 ${date(s.start)}`,'muted'));body.append(line);
       const field=el('input');field.type='text';field.value=s.topic;field.maxLength=80;field.placeholder='自定义本场主题';field.setAttribute('aria-label',`主题 ${s.liveKey}`);field.disabled=active;
@@ -2069,23 +2163,61 @@
   function render(){if(!root)return;renderPlan();renderStats();renderTasks();renderLogs();setTab(tab);}
   function selectOldest(){
     if(!plan||invalid){message('请先扫描回放。');return;}
-    const s=plan.sessions.slice().sort((a,b)=>a.start-b.start).find(s=>{const c=plan.clips.filter(c=>c.liveKey===s.liveKey);return !s.error&&c.length&&c.reduce((n,x)=>n+x.end-x.start,0)>=60&&c.every(x=>!x.blocked);});
+    const s=plan.sessions.slice().sort((a,b)=>a.start-b.start).find(s=>{const c=plan.clips.filter(c=>c.liveKey===s.liveKey&&!c.manual);return !s.error&&c.length&&c.reduce((n,x)=>n+x.end-x.start,0)>=60&&c.every(x=>!x.blocked);});
     if(!s){message('没有完整可投稿的正常场次。请查看重叠或标题冲突提示。');return;}
-    chosen.clear();for(const c of plan.clips.filter(c=>c.liveKey===s.liveKey))chosen.add(c.key);
+    chosen.clear();for(const c of plan.clips.filter(c=>c.liveKey===s.liveKey&&!c.manual))chosen.add(c.key);
     filterText='';filterState='all';root.querySelector('.search').value='';root.querySelector('.filter-state').value='all';renderPlan();renderStats();message(`已选择 ${s.topic} · ${stamp(s.start)}，共${chosen.size}段，尚未投稿。`);
     root.querySelector(`details[data-key="${s.liveKey}"]`)?.scrollIntoView({block:'nearest'});
   }
   function download(name,value){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json;charset=utf-8'}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}
   async function refresh(){const account=engine.scannedAccount();if(uid&&account!==uid)throw new Error('账号已改变，请重新扫描');const l=await engine.reconcile();syncLedger(account,l);message('任务状态已刷新。“已投稿”仍需等待转码和审核。');showProgress({stage:'refreshed',text:'任务状态已刷新',done:1,total:1});addLog('已刷新投稿任务状态。');}
   let timingLayer=null,cancelTiming=null;
+  function addTimingButton(parent,session,pub){
+    if(!pub&&(!plan?.clips.some(c=>c.liveKey===session.liveKey&&!c.manual)||session.error))return;
+    button('弹幕与切片',async()=>{
+      if(active||invalid||timingLayer||reviewLayer)return;
+      if(pub&&!session){
+        const context=currentScanContext(),original=plan;
+        if(context?.mode!=='published')return;
+        let found;
+        await run(async()=>{
+          const ticket=await engine.prepareScan();
+          assert(ticket.uid===original.uid,'账号已改变，请重新扫描');
+          plan=await engine.scan(topics,{accountTicket:ticket,mode:'published',sourcePublication:pub,
+            page:context.page,publishedPage:context.page,publishedPageSize:context.pageSize,
+            retainKeys:[...chosen],isCurrent:()=>currentScanContext()?.key===context.key});
+          render();
+          const origin=reversePublication(pub,plan.sessions);
+          assert(origin.kind==='matched','无法唯一确定来源场次');
+          const source=plan.sessions.find(s=>s.liveKey===origin.session.liveKey);
+          assert(source?.ranges?.length,source?.error||'暂无可用录像');
+          found=source;
+        },'查找已发布片段的来源回放');
+        if(!found)return;
+        session=found;
+      }
+      if(plan.publicationsComplete===false){
+        await run(async()=>{plan=await engine.prepareReview(plan.token);render();},'核对本场投稿记录');
+        if(plan.publicationsComplete===false||invalid)return;
+      }
+      const keys=plan.clips.filter(c=>c.liveKey===session.liveKey&&!c.manual).map(c=>c.key);
+      if(!keys.length){message('当前回放已不可用，请刷新扫描。',true);return;}
+      timingEditor(plan,session.liveKey,keys,result=>{
+        plan=result.plan;chosen.clear();
+        for(const key of result.keys)chosen.add(key);
+        render();review();
+      });
+    },parent,'open-timing').disabled=active||invalid;
+  }
   function timingEditor(snapshot,liveKey,selectedKeys,onApplied) {
-    if(timingLayer)return;const session=snapshot.sessions.find(s=>s.liveKey===liveKey),original=snapshot.clips.filter(c=>selectedKeys.includes(c.key)&&c.liveKey===liveKey);
+    if(timingLayer)return;const session=snapshot.sessions.find(s=>s.liveKey===liveKey),selected=snapshot.clips.filter(c=>selectedKeys.includes(c.key)&&c.liveKey===liveKey);
+    const original=selected.some(c=>c.manual)?selected.filter(c=>c.manual):selected;
     let cuts=original.map(c=>({start:c.start,end:c.end,topic:c.topic})),rows=[],closed=false,busy=false,page=0,minute=null;
     const layer=el('div'),shadow=layer.attachShadow({mode:'open'}),dialog=el('dialog'),style=el('style'),disposeZoom=installFrameZoom(dialog);timingLayer=layer;layer.id='bcr-timing';
     style.textContent=`:host{font:14px/1.5 system-ui;color:#263445}*{box-sizing:border-box}dialog{width:min(1000px,95vw);max-height:92vh;overflow:auto;border:1px solid #d9e3ed;border-radius:14px;padding:22px;color:#263445}dialog::backdrop{background:#12243599}button,input{font:inherit}button{padding:6px 10px;margin:3px;border:1px solid #cad8e4;border-radius:6px;background:white;cursor:pointer}button:disabled{opacity:.45;cursor:not-allowed}input{padding:5px;border:1px solid #cad8e4;border-radius:5px}input[type=range]{width:100%;accent-color:#00a1d6;padding:0}input[type=text]{max-width:100%}.bar{position:relative;height:56px;margin:12px 0;background:#eef6fa;border-radius:6px}.bar button{position:absolute;top:4px;margin:0;transform:translateX(-50%);padding:2px;min-width:8px;background:#87cfe7;font-size:10px}.segments{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:10px}.segment{padding:12px;border:1px solid #dae5ed;border-radius:8px;background:#f8fbfd}.segment label{display:block;margin:5px 0}.segment input[type=text]{width:120px}.segment .topic{width:100%!important}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}table{width:100%;border-collapse:collapse;table-layout:fixed}td,th{text-align:left;padding:7px;border-bottom:1px solid #e6edf3;overflow-wrap:anywhere;white-space:pre-wrap}th:first-child{width:100px}th:nth-child(2){width:120px}th:last-child{width:100px}.notice{white-space:pre-wrap;color:#926021}.note{font-size:12px;color:#6b7c8c}h3{margin-top:0}.primary{background:#00a1d6;color:white}.list{max-height:320px;overflow:auto}`;
 
     style.textContent+=`:host{font:13px/1.6 system-ui,-apple-system,"Microsoft YaHei",sans-serif;color:#263747}dialog{width:min(1120px,96vw);padding:28px;background:#f7f9fc;border:1px solid #e1e8f0;border-radius:20px;box-shadow:0 24px 90px #152b4940}dialog::backdrop{background:#10253899;backdrop-filter:blur(4px)}h3{font-size:23px;letter-spacing:-.5px;margin:0 0 6px}h4{font-size:14px;margin:22px 0 10px}button,input,select{font:inherit;transition:background .15s,box-shadow .15s}button{border-color:#e0e7ef;padding:7px 12px;margin:3px 3px 3px 0}button:hover{background:#edf6fc}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #85c9ee;outline-offset:3px}input,select{border:1px solid #dce5ee;background:#fff;border-radius:7px;padding:7px 9px;color:#293e52}input[type=checkbox]{accent-color:#008fbd}.note{color:#75859a}.timeline-panel{background:#fff;border:1px solid #e0e8f0;border-radius:14px;padding:18px 24px 10px;margin:20px 0;box-shadow:0 3px 12px #183c6210}.timeline-header{display:flex;gap:14px;align-items:center}.timeline-header strong{font-size:15px}.timeline-header select{margin-left:auto}.axis-scroll{overflow-x:auto;padding:18px 12px 4px;margin:0 -12px}.axis-canvas{min-width:800px}.cut-axis{height:120px;position:relative;margin:0 0 6px;background:repeating-linear-gradient(90deg,transparent,transparent calc(12.5% - 1px),#eef2f7 calc(12.5% - 1px),#eef2f7 12.5%)}.tick{position:absolute;top:0;transform:translateX(-50%);font:11px ui-monospace,monospace;color:#7b8d9f}.tick:first-child{transform:none}.tick:nth-child(9){transform:translateX(-100%)}.cut-band{position:absolute;top:40px;height:62px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:18px 10px;background:hsl(var(--hue) 65% 92%);color:hsl(var(--hue) 65% 29%);border:1px solid hsl(var(--hue) 50% 80%);font-weight:650;border-radius:6px}.boundary{position:absolute!important;top:32px!important;bottom:auto!important;height:78px;width:16px;min-width:16px!important;transform:translateX(-50%);margin:0!important;padding:0!important;border:2px solid white!important;background:#168eb7!important;box-shadow:0 1px 5px #1b52665c;border-radius:6px!important;z-index:2;color:white;cursor:ew-resize;touch-action:none;user-select:none}.boundary:hover,.boundary:focus,.boundary.dragging{background:#096984!important;z-index:4}.boundary-time{display:none;position:absolute;bottom:calc(100% + 7px);left:50%;transform:translateX(-50%);background:#19364c;color:#fff;border-radius:5px;padding:3px 8px;font:11px ui-monospace,monospace;pointer-events:none}.boundary:hover .boundary-time,.boundary:focus .boundary-time,.boundary.dragging .boundary-time{display:block}.bar{height:30px;background:#f2f7fb;margin:0;border-radius:5px}.bar:empty:after{content:'读取弹幕后将在这里显示时间节点';font-size:11px;color:#8b9bae;padding-left:10px}.bar button{border:0;border-radius:4px;padding:1px 5px;background:#b9e3f1;color:#236b83;top:4px}.segments{grid-template-columns:repeat(auto-fit,minmax(235px,1fr));gap:12px}.segment{background:white;border:1px solid #e2e9f1;border-top:3px solid hsl(var(--hue) 60% 62%);border-radius:10px;padding:14px;position:relative}.cut-duration{float:right;color:#7890a4;font:12px ui-monospace,monospace;padding-top:3px}.segment .topic{margin:10px 0 6px}.time-inputs{display:flex;gap:10px}.time-inputs label{font-size:11px;color:#8191a1;flex:1;min-width:0}.time-inputs input{display:block;width:100%!important;font:13px ui-monospace,monospace;color:#2c475d;margin-top:3px}.segment button{font-size:11px;padding:5px 7px}.list{background:#fff;border:1px solid #e1e8f0;border-radius:10px}th{background:#f0f5f9;color:#627b90;font-size:11px;position:sticky;top:0}td{font-size:12px}.sticky-actions{position:sticky;bottom:-28px;padding:14px 0;margin-bottom:-28px;background:#f7f9fcf5;border-top:1px solid #e1e8f0;justify-content:flex-end;z-index:5}.primary{background:#098eB8!important;border-color:#098eb8;color:white;box-shadow:0 2px 5px #0c84a82b}.notice:empty{display:none}.notice{padding:10px 12px;background:#fff7e8;border-radius:8px}.timeline-panel>.note{white-space:pre-line;max-height:100px;overflow:auto}@media(max-width:600px){dialog{padding:16px}.timeline-panel{padding:14px}.timeline-header .note{display:none}.sticky-actions{bottom:-16px;margin-bottom:-16px;flex-wrap:wrap}th:nth-child(2){width:75px}th:last-child{width:80px}.segments{grid-template-columns:1fr}}`;
-    const heading=el('h3','弹幕与切片 · '+session.topic),intro=el('p',`时间均相对本场开播 ${stamp(session.start)}。修改仅影响本次计划，重新扫描会恢复自动分段。范围或主题改变后重新生成标题与封面；未改变的片段保留标题草稿。编辑时可临时超长，标红片段须拆至 1:59:50 内才能应用；专题段拆分当前段，可删除不需要的前后部分。`,'note');
+    const heading=el('h3','弹幕与切片 · '+session.topic),intro=el('p',`时间均相对本场开播 ${stamp(session.start)}。手动切片可与已有回放重叠。勾选下方追加选项可同时投稿本场尚可发布的默认回放。编辑时可临时超长，标红片段须拆至 1:59:50 内才能应用；专题段拆分当前段，可删除不需要的前后部分。`,'note');
     const notice=el('p','','notice'),segments=el('div',undefined,'segments'),bar=el('div',undefined,'bar'),hover=el('p','时轴按分钟聚集弹幕，悬停查看摘要，点击筛选该分钟。','note');
     const timeline=el('section',undefined,'timeline-panel'),axisScroll=el('div',undefined,'axis-scroll'),axisCanvas=el('div',undefined,'axis-canvas'),axis=el('div',undefined,'cut-axis');
     const timelineHeader=el('div',undefined,'timeline-header');timelineHeader.append(el('strong','剪辑时间轴'),el('span','拖动分界 · 相邻两段同步调整','note'));const zoom=el('select');zoom.setAttribute('aria-label','时间轴缩放');for(const n of [1,2,4,8]){const option=el('option',n+'×');option.value=n;zoom.append(option);}zoom.onchange=()=>{axisCanvas.style.width=(Number(zoom.value)*100)+'%';};timelineHeader.append(zoom);axisCanvas.append(axis,bar);axisScroll.append(axisCanvas);timeline.append(timelineHeader,axisScroll,hover);
@@ -2109,7 +2241,7 @@
     }
     const controls=el('div',undefined,'row'),read=button('读取本场弹幕',async()=>{if(busy)return;busy=true;read.disabled=true;notice.textContent='正在读取弹幕…';try{const result=await engine.danmaku(liveKey,snapshot.token);if(closed)return;rows=result.rows;confirmed.checked=false;page=0;minute=null;notice.textContent=`读取 ${rows.length} 条，跳过 ${result.skipped} 条。请核对 ASS 时间零点后勾选校准确认；缺失用户名显示“未提供”。`;drawDanmaku();}catch(e){if(!closed)notice.textContent=e.message;}finally{busy=false;read.disabled=false;}},controls);
     const file=el('input');file.type='file';file.accept='.ass,.ssa';file.setAttribute('aria-label','导入 ASS 弹幕文件');file.onchange=async()=>{const f=file.files[0];if(!f)return;try{assert(f.size<=8*1024*1024,'文件超过 8 MiB');const result=parseDanmakuASS(await f.text());if(closed)return;rows=result.rows;confirmed.checked=false;page=0;minute=null;notice.textContent=`导入 ${rows.length} 条，跳过 ${result.skipped} 条；请核对时间零点。`;drawDanmaku();}catch(e){notice.textContent=e.message;}};controls.append(file);
-    const calibration=el('div',undefined,'row'),origin=el('input');origin.type='number';origin.step='1';origin.value='0';origin.style.width='100px';origin.setAttribute('aria-label','ASS 零点相对开播秒数');const originLabel=el('label','ASS 零点相对开播（秒，可为负）：');originLabel.append(origin);const confirmed=el('input');confirmed.type='checkbox';const confirmLabel=el('label',' 已核对弹幕与录像的时间对应');confirmLabel.prepend(confirmed);calibration.append(originLabel,confirmLabel);
+    const calibration=el('div',undefined,'row'),origin=el('input');origin.type='number';origin.step='1';origin.value='0';origin.style.width='100px';origin.setAttribute('aria-label','ASS 零点相对开播秒数');const originLabel=el('label','ASS 零点相对开播（秒，可为负）：');originLabel.append(origin);const confirmed=el('input');confirmed.type='checkbox';confirmed.className='calibrated';const confirmLabel=el('label',' 已核对弹幕与录像的时间对应');confirmLabel.prepend(confirmed);calibration.append(originLabel,confirmLabel);
     calibration.append(el('span',session.missingSeconds?'本场存在录像缺口：拼接播放器时间可能不等于开播相对时间。请分段核对，无法用固定偏移对应时不要按弹幕切片。':'默认按开播时刻为 ASS 零点，请先对照官方回放核对。','note'));
     origin.oninput=()=>{confirmed.checked=false;page=0;minute=null;drawDanmaku();};confirmed.onchange=drawDanmaku;
     const highlights=el('div',undefined,'row'),before=el('input'),after=el('input'),topic=el('input');
@@ -2117,6 +2249,22 @@
     topic.type='text';topic.placeholder='专题主题，如：通过第三关';topic.setAttribute('aria-label','专题主题');highlights.append(topic);
     const search=el('input');search.type='text';search.placeholder='搜索用户或弹幕';search.setAttribute('aria-label','搜索用户或弹幕');const filter=el('div',undefined,'row');filter.append(search);button('显示全部分钟',()=>{minute=null;page=0;drawDanmaku();},filter);search.oninput=()=>{page=0;drawDanmaku();};
     const list=el('div',undefined,'list'),pager=el('div',undefined,'row');
+    const keywords=el('input'),keywordLine=el('div',undefined,'row');
+    keywords.type='text';keywords.placeholder='多个关键词用逗号分隔';keywords.setAttribute('aria-label','弹幕关键词');
+    keywordLine.append(el('strong','弹幕关键词'),keywords);
+    function divide(useWindow){
+      try{
+        assert(confirmed.checked,'请先核对弹幕与录像的时间对应');
+        if(useWindow)assert(before.value&&after.value,'请填写前后秒数');
+        const result=keywordCuts(cuts,rows,session,keywords.value,mapping(),useWindow?
+          {before:Number(before.value),after:Number(after.value),topic:topic.value}:null);
+        cuts=result.cuts;drawCuts();
+        notice.textContent='匹配到 '+result.hits+' 个时间点，当前共 '+cuts.length+' 段。请核对要发布的片段。';
+      }catch(error){notice.textContent=error.message;}
+    }
+    button('按命中时间切开',()=>divide(false),keywordLine);
+    button('只取命中前后片段',()=>divide(true),keywordLine);
+    keywordLine.append(el('small','匹配当前范围内全部弹幕正文。前后片段使用上方秒数，重叠部分自动合并。','note'));
     function mapping(){const n=Number(origin.value);assert(origin.value.trim()&&Number.isSafeInteger(n),'时间偏移必须为整数秒');return n;}
     function drawDanmaku(){
       bar.replaceChildren();list.replaceChildren();pager.replaceChildren();let shift;try{shift=mapping();}catch(e){notice.textContent=e.message;return;}
@@ -2163,20 +2311,33 @@
       for(const h of axis.querySelectorAll('.boundary')){const n=cuts[Number(h.dataset.index)][h.dataset.field];h.style.left=((n-session.start)/length*100)+'%';h.setAttribute('aria-valuenow',String(n-session.start));h.setAttribute('aria-valuetext',cutClock(n-session.start));h.querySelector('span').textContent=cutClock(n-session.start);}
     }
     function drawCuts(redraw=true){
+      count.textContent='手动切片 '+cuts.filter(c=>c.publish!==false).length+' / '+cuts.length+' 段';
       segments.replaceChildren();cuts.forEach((c,index)=>{
         const box=el('div',undefined,'segment');box.style.setProperty('--hue',String(195+index%4*18));box.append(el('b',`片段 ${String(index+1).padStart(2,'0')}`),el('small',cutClock(c.end-c.start),'cut-duration'));const theme=el('input');theme.type='text';theme.className='topic';theme.value=c.topic;theme.setAttribute('aria-label',`片段 ${index+1} 主题`);theme.oninput=()=>{c.topic=theme.value;const band=axis.querySelector(`.cut-band[data-index="${index}"]`);if(band)band.textContent=`${String(index+1).padStart(2,'0')} · ${c.topic}`;};box.append(theme);if(c.end-c.start>CHUNK){box.style.borderColor='#dc6475';box.append(el('p','超过 1:59:50，请继续拆分后再应用。','notice'));}
+        const publish=el('input'),publishLabel=el('label');
+        publish.type='checkbox';publish.className='publish-cut';publish.checked=c.publish!==false;
+        publish.setAttribute('aria-label','发布片段 '+(index+1));
+        publish.onchange=()=>{c.publish=publish.checked;drawCuts();};
+        publishLabel.append(publish,document.createTextNode(' 发布此段'));box.append(publishLabel);
+        if(!publish.checked)box.style.background='#eef1f5';
         const times=el('div',undefined,'time-inputs');for(const [field,label]of [['start','开始'],['end','结束']]){
           const l=el('label',label+' '),text=el('input');text.type='text';text.value=cutClock(c[field]-session.start);text.setAttribute('aria-label',`片段 ${index+1} ${label}时间`);
           text.onchange=()=>{try{moveBoundary(index,field,session.start+cutTime(text.value));notice.textContent='分界已调整，相邻片段时间已同步。';drawCuts();}catch(e){notice.textContent=e.message;text.value=cutClock(c[field]-session.start);}};l.append(text);times.append(l);
         }box.append(times);
         button('从中间分成两段',()=>{try{const mid=Math.floor((c.start+c.end)/2);assert(mid>c.start,'片段过短');const next=splitAround(cuts,index,c.start,mid,c.topic);validateCuts(session,next,true);cuts=next;drawCuts();}catch(e){notice.textContent=e.message;}},box);
         const remove=button('移除此段',()=>{cuts.splice(index,1);drawCuts();},box);remove.disabled=cuts.length===1;segments.append(box);
-      });const long=cuts.filter(c=>c.end-c.start>CHUNK);apply.disabled=busy||long.length>0;apply.title=long.length?'请先拆分标红的超长片段':'';if(redraw){drawAxis();drawDanmaku();}
+      });const long=cuts.filter(c=>c.publish!==false&&c.end-c.start>CHUNK);apply.disabled=busy||long.length>0||(!appendReplay.checked&&cuts.every(c=>c.publish===false));apply.title=long.length?'请先拆分标红的超长片段':'';if(redraw){drawAxis();drawDanmaku();}
     }
     const actions=el('div',undefined,'row');const close=()=>{if(busy){notice.textContent='正在读取或应用，请稍后关闭。';return;}closed=true;clearFrames();disposeZoom();layer.remove();timingLayer=null;cancelTiming=null;};cancelTiming=()=>{closed=true;clearFrames();disposeZoom();layer.remove();timingLayer=null;cancelTiming=null;};
+    const count=el('strong'),appendReplay=el('input'),replayLabel=el('label');
+    const defaults=snapshot.clips.filter(c=>c.liveKey===liveKey&&!c.manual&&!c.blocked);
+    appendReplay.type='checkbox';appendReplay.disabled=!defaults.length;appendReplay.checked=!!defaults.length&&original.some(c=>c.manual)&&defaults.some(c=>selectedKeys.includes(c.key));appendReplay.onchange=()=>drawCuts(false);
+    appendReplay.className='append-replay';
+    replayLabel.append(appendReplay,document.createTextNode(' 追加投稿默认分段回放（本场可投 '+defaults.length+' 段）'));
+    actions.append(count,replayLabel);
     button('取消调整',close,actions);button('重置本次调整',()=>{cuts=original.map(c=>({start:c.start,end:c.end,topic:c.topic}));drawCuts();},actions);
-    const apply=button('应用分段并重新确认投稿',async()=>{if(busy||closed)return;busy=true;apply.disabled=true;try{const result=await engine.reviseCuts(snapshot.token,original.map(c=>c.key),liveKey,cuts);if(closed)return;busy=false;close();onApplied(result);}catch(e){notice.textContent=e.message;}finally{busy=false;apply.disabled=false;}},actions);apply.className='primary';
-    actions.classList.add('sticky-actions');dialog.append(heading,intro,timeline,el('h4','片段详情'),segments,el('h4','弹幕素材'),controls,calibration,highlights,filter,list,pager,notice,actions);dialog.oncancel=e=>{e.preventDefault();close();};shadow.append(style,dialog);document.body.append(layer);drawCuts();drawDanmaku();dialog.showModal();
+    const apply=button('应用分段并重新确认投稿',async()=>{if(busy||closed)return;busy=true;apply.disabled=true;try{const result=await engine.planHighlights(snapshot.token,original.map(c=>c.key),liveKey,structuredClone(cuts),appendReplay.checked);if(closed)return;busy=false;close();onApplied(result);}catch(e){notice.textContent=e.message;}finally{busy=false;apply.disabled=false;}},actions);apply.className='primary';
+    actions.classList.add('sticky-actions');dialog.append(heading,intro,timeline,el('h4','片段详情'),segments,el('h4','弹幕素材'),controls,calibration,highlights,keywordLine,filter,list,pager,notice,actions);dialog.oncancel=e=>{e.preventDefault();close();};shadow.append(style,dialog);document.body.append(layer);drawCuts();drawDanmaku();dialog.showModal();
   }
   async function review(preservedDrafts={}){
     if(reviewLayer?.isConnected||active||invalid||!plan||!chosen.size)return;
@@ -2190,7 +2351,7 @@
       },'准备确认窗口：完整核对已有投稿和最终编号。');
       if(ready&&chosen.size)return review(preservedDrafts);return;
     }
-    const snapshot=plan,clips=[...chosen].map(k=>plan.clips.find(c=>c.key===k)).sort((a,b)=>(a?.start||0)-(b?.start||0)),keys=clips.map(c=>c?.key);
+    const snapshot=plan,clips=[...chosen].map(k=>plan.clips.find(c=>c.key===k)).sort((a,b)=>Number(!!b?.manual)-Number(!!a?.manual)||(a?.start||0)-(b?.start||0)),keys=clips.map(c=>c?.key);
     if(clips.some(c=>!c||c.blocked)){message('所选片段已被拦下，请重新扫描。',true);return;}
     let closed=false,running=false,started=false,stopRequested=false,session;try{session=engine.beginReview(snapshot.token,keys);}catch(error){message(error.message,true);return;}const entries=[],dialog=el('dialog'),body=el('div',undefined,'review'),disposeZoom=installFrameZoom(dialog);
     body.append(el('h3',`确认投稿 ${clips.length} 段`),el('p',`使用当前账号 ${snapshot.uid} 向B站投稿。可逐段修改标题、补充主题，请核对标题、时间和封面；将按窗口顺序逐段发布，失败先跳过，成功后视频可能公开可见。`),el('p','默认使用自动标题，可保留日期、序号并补充本段主题。封面时间自动保存；临时图片在确认后先上传为稳定地址，再投稿。随机取帧不会投稿，标题首尾空格会去除。','note'));
@@ -2294,7 +2455,13 @@
         entry.needsChoice=true;entry.status.textContent=`${restoreTimestamp===undefined?'随机帧未取得':'按原时间取图失败'}：${error.message}。请重试或选择默认封面。`;entry.status.classList.add('error');
       }finally{if(!closed&&generation===entry.generation){entry.pending=false;entry.random.disabled=false;update();}}
     }
+    let section;
     for(const clip of clips){
+      const kind=clip.manual?'手动切片':'默认分段回放';
+      if(section!==kind){
+        section=kind;
+        list.append(el('h4',kind+' · '+clips.filter(c=>!!c.manual===!!clip.manual).length+' 段'));
+      }
       const item=el('div',undefined,'cover-row'),imageBox=el('div'),info=el('div',undefined,'cover-info'),titleLine=el('div',undefined,'review-title-line'),label=el('label','标题'),titleCount=el('span','','review-title-count'),titleInput=el('input'),titleError=el('div','','review-title-error');
       titleInput.type='text';titleInput.className='title-input';titleInput.id='bcr-review-title-'+entries.length;titleInput.value=preservedDrafts[clip.key]??clip.title;titleInput.placeholder='补充本段主题';titleInput.setAttribute('aria-label','片段标题 '+clip.title);titleInput.setAttribute('aria-describedby',titleInput.id+'-error');label.htmlFor=titleInput.id;titleError.id=titleInput.id+'-error';titleError.setAttribute('role','alert');
       titleLine.append(label,titleCount);const restore=button('恢复自动标题',()=>{titleInput.value=clip.automaticTitle||clip.title;update();},titleLine,'restore-title');titleInput.oninput=update;titleInput.onblur=()=>{titleInput.value=titleInput.value.trim();update();};
@@ -2362,7 +2529,7 @@
   const INLINE_CSS=`:host{display:block;color:#344559;font:12px/1.6 system-ui,"Microsoft YaHei",sans-serif}*{box-sizing:border-box}button{font:inherit;border:1px solid #d8e5ed;border-radius:6px;background:#fff;color:#277085;padding:5px 9px;cursor:pointer}button.primary{background:#00a1d6;color:#fff;border-color:#00a1d6}button:disabled,input:disabled{opacity:.45;cursor:not-allowed}button:focus-visible,input:focus-visible{outline:2px solid #00a1d6;outline-offset:2px}input{accent-color:#00a1d6}label{display:inline-flex;align-items:center;gap:4px}.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#f1faff;border:1px solid #cdeaf6;border-radius:8px;margin:12px 0;padding:10px 12px}.bar strong{color:#007a9f}.hint{width:100%;color:#75889a;font-size:11px;overflow-wrap:anywhere}.card{border:1px solid #dcecf3;border-radius:6px;background:#f6fbfe;padding:7px 9px;margin-top:6px}.line{display:flex;gap:7px;align-items:center;justify-content:space-between;flex-wrap:wrap}.state{color:#007a9f;font-weight:600}.error{color:#b53855}.detail{font-size:11px;color:#708497}[hidden]{display:none!important}`+DETAIL_CSS;
   function queueInline(){if(inlineTimer)return;inlineTimer=setTimeout(()=>{inlineTimer=null;paintInline();},80);}
   function openDetails(){floating=true;host.style.display='block';layout.collapsed=false;applyLayout();queueInline();}
-  function selectSession(s,on){for(const c of plan.clips.filter(c=>c.liveKey===s.liveKey&&!c.blocked))on?chosen.add(c.key):chosen.delete(c.key);renderPlan();renderStats();}
+  function selectSession(s,on){for(const c of plan.clips.filter(c=>c.liveKey===s.liveKey&&!c.manual&&!c.blocked))on?chosen.add(c.key):chosen.delete(c.key);renderPlan();renderStats();}
   function styleShadow(shadow){const style=el('style');style.textContent=INLINE_CSS;shadow.append(style);}
   function currentListMode(list){
     const scope=list.closest('.replay')||document,selected=[...scope.querySelectorAll('.replay-tab .replay-btn.active,.replay-tab [aria-selected="true"],.replay-tab [aria-pressed="true"]')].filter(n=>n.getClientRects().length);
@@ -2417,8 +2584,10 @@
     if(origin.kind==='matched'){
       const s=origin.session;box.append(el('div',`来源直播：${s.topic||s.originalTopic||'未命名直播'}`,'detail'),el('div',`开播 ${stamp(s.start)} · 归属日期 ${date(s.start)}`,'detail'));
       button('查看来源场次',()=>openOrigin(s.liveKey),box);
+      addTimingButton(box,s);
     }else{
       box.append(el('div',origin.reason||'来源场次待核对','detail tone-amber'));
+      if(origin.kind==='missing')addTimingButton(box,null,pub);
       if(origin.candidates?.length)box.append(el('div',`候选：${origin.candidates.map(s=>`${s.topic||s.originalTopic} ${stamp(s.start)}`).join('；')}`,'detail'));
     }
     binding.shadow.append(box);
@@ -2449,7 +2618,7 @@
       }
       const originalTitle=card.querySelector('.info .title'),minute=card.querySelector('.info .date')?.textContent.trim();
       const s=plan&&matchSession(plan.sessions,originalTitle?.getAttribute('title')||originalTitle?.textContent||'',minute);if(s)matched++;
-      const clips=s?plan.clips.filter(c=>c.liveKey===s.liveKey):[],available=clips.filter(c=>!c.blocked),all=available.length>0&&available.every(c=>chosen.has(c.key));
+      const clips=s?plan.clips.filter(c=>c.liveKey===s.liveKey&&!c.manual):[],available=clips.filter(c=>!c.blocked),all=available.length>0&&available.every(c=>chosen.has(c.key));
       const ownPending=clips.some(c=>['sending','accepted','processing','unknown'].includes(c.state));
       const status=!s?(plan?'本页待扫描':'等待当前页扫描'):s.pending?'正在读取详情':s.error?'暂不可投稿':ownPending?'处理中 / 待核对':s.coverage?.status||'状态待核对';
       const sig=JSON.stringify(['replays',s?.liveKey,status,available.map(c=>c.title),all,active,invalid,plan?.created,clips.map(c=>[c.state,chosen.has(c.key)]),s?sessionPublications(s):[]]);
@@ -2458,6 +2627,7 @@
       line.append(publicationBadge(status,s?sessionPublications(s):[],s?.error?'tone-red':statusTone(status)));
       const label=el('label'),check=checkedInput('选择本场回放',on=>{if(currentListMode(list)==='replays')selectSession(s,on);},!s||!available.length||invalid,all);label.append(check,document.createTextNode('选择本场'));line.append(label);
       button('投稿本场',()=>{if(currentListMode(list)!=='replays'||active||invalid||!s)return;chosen.clear();selectSession(s,true);review();},line,'primary').disabled=active||invalid||!available.length;
+      if(s)addTimingButton(line,s);
       box.append(line,el('div',s?`${clips.length} 段 · ${available.length} 段可投稿${clips.some(c=>c.state==='duplicate')?' · 重叠 / 标题冲突已拦下':''}`:plan?'请用“详细面板”核对本场，暂不提供快捷投稿。':'缓存和扫描结果将自动显示。','detail'));
       if(s?.error)box.append(el('div',s.error,'detail error'));binding.shadow.append(box);
     }
@@ -2466,7 +2636,7 @@
     const bar=el('div',undefined,'bar');bar.append(el('strong','云端回放助手'));
     if(mode==='replays'){
       bar.append(el('span',`已选 ${chosen.size} 段`));button('批量投稿…',()=>{if(currentListMode(list)==='replays')review();},bar,'primary').disabled=active||invalid||!chosen.size;
-      button('选择本页可投稿',()=>{if(currentListMode(list)!=='replays')return;for(const card of cards){const s=plan&&matchSession(plan.sessions,card.querySelector('.info .title')?.getAttribute('title')||card.querySelector('.info .title')?.textContent||'',card.querySelector('.info .date')?.textContent.trim());if(s)for(const c of plan.clips.filter(c=>c.liveKey===s.liveKey&&!c.blocked))chosen.add(c.key);}render();},bar).disabled=active||invalid||!plan;
+      button('选择本页可投稿',()=>{if(currentListMode(list)!=='replays')return;for(const card of cards){const s=plan&&matchSession(plan.sessions,card.querySelector('.info .title')?.getAttribute('title')||card.querySelector('.info .title')?.textContent||'',card.querySelector('.info .date')?.textContent.trim());if(s)for(const c of plan.clips.filter(c=>c.liveKey===s.liveKey&&!c.manual&&!c.blocked))chosen.add(c.key);}render();},bar).disabled=active||invalid||!plan;
       button('清空选择',()=>{chosen.clear();render();},bar).disabled=active||!chosen.size;
     }else {bar.append(el('span','历史投稿'));button('批量编辑稿件…',()=>openManuscriptEditor(plan?.published||[]),bar).disabled=active||invalid||!plan?.published?.length;button('批量生成标签…',()=>openManuscriptEditor(plan?.published||[]),bar).disabled=active||invalid||!plan?.published?.length;}
     button('投稿合集管理…',openCollectionManager,bar).disabled=active;
