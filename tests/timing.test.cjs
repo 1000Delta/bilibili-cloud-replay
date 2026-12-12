@@ -102,3 +102,26 @@ test('revising refuses previously attempted, stale, expanded or overlapping publ
 test('long editor drafts remain blocked by strict application validation',()=>{const session={ranges:[[0,15000]]},cuts=[{start:0,end:7250,topic:'左'},{start:7250,end:14380,topic:'右'}];assert.equal(C.validateCuts(session,cuts,true).length,2);assert.throws(()=>C.validateCuts(session,cuts),/1:59:50/);assert.throws(()=>C.validateCuts(session,[...cuts,{start:14000,end:15000,topic:'重叠'}],true),/重叠/);});
 test('boundary preview reads frames without saving or changing cover choices',async()=>{const f=fixture(),times=[];f.env.csrf=()=> 'a'.repeat(32);f.env.request=async(url,p,method)=>{assert.equal(url,C.ROUTES.frames);assert.equal(method,'POST');times.push(Number(p.time_list));return {http:200,json:{code:0,data:{list:[{ts:Number(p.time_list),url:'https://i0.hdslb.com/bfs/live/mock.jpg'}]}}};};const a=await f.engine.boundaryFrame('original',f.session.liveKey,f.session.start+300);assert.equal(a.ts,f.session.start+300);const b=await f.engine.boundaryFrame('original',f.session.liveKey,f.session.end);assert.equal(b.ts,f.session.end-1);assert.equal(b.boundary,f.session.end);assert.equal(f.engine.coverOptions.size,0);assert.deepEqual(f.store,{version:1,tasks:{}});await assert.rejects(()=>f.engine.boundaryFrame('original',f.session.liveKey,f.session.end+1));assert.equal(times.length,2);});
 test('boundary preview rejects gap, wrong plan and stale in-flight response',async()=>{const f=fixture();f.env.csrf=()=> 'a'.repeat(32);f.session.ranges=[[f.session.start,f.session.start+100],[f.session.start+200,f.session.end]];await assert.rejects(()=>f.engine.boundaryFrame('wrong',f.session.liveKey,f.session.start));await assert.rejects(()=>f.engine.boundaryFrame('original',f.session.liveKey,f.session.start+150));f.env.request=async(_,p)=>{f.engine.snapshot={...f.engine.snapshot};return {http:200,json:{code:0,data:{list:[{ts:Number(p.time_list),url:'https://i0.hdslb.com/bfs/live/mock.jpg'}]}}};};await assert.rejects(()=>f.engine.boundaryFrame('original',f.session.liveKey,f.session.start),/改变/);});
+
+test('video preview maps wall time across gaps, reuses fragments and keeps adjacent seconds distinct',async()=>{
+ const list='#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:3.5,\na.m4s\n#EXTINF:4,\nb.m4s';
+ const reads=[],frames=[];
+ const view=C.replayPreview(async()=>[{start:100,end:107,url:'https://test.bilivideo.com/a/list.m3u8'},{start:120,end:127,url:'https://test.bilivideo.com/b/list.m3u8'}],
+ async(url,signal,manifest)=>{reads.push(url);return manifest?list:url;},async(files,offset)=>{frames.push(offset);return files[1]+':'+offset;});
+ assert.equal(await view.at(110),null);
+ assert.equal(await view.at(104),'https://test.bilivideo.com/a/b.m4s:0.5');
+ assert.equal(await view.at(105),'https://test.bilivideo.com/a/b.m4s:1.5');
+ await view.at(104);assert.equal(reads.length,3);
+ assert.equal(await view.at(120),'https://test.bilivideo.com/b/a.m4s:0');
+ assert.deepEqual(frames,[.5,1.5,0]);
+ view.close();assert.equal(await view.at(120),null);
+});
+test('preview rejects foreign segment hosts, insecure links, encryption and byte ranges',()=>{
+ for(const line of ['https://test.bilivideo.com.invalid/a','http://test.hdslb.com/a','#EXT-X-KEY:METHOD=AES-128\na','#EXT-X-BYTERANGE:20\na']){
+  assert.throws(()=>C.replayPlaylist('#EXTM3U\n#EXTINF:5,\n'+line,'https://test.hdslb.com/test.m3u8'));
+ }
+});
+test('preview failure falls back once without a retry loop',async()=>{
+ let calls=0;const view=C.replayPreview(async()=>{calls++;throw Error('offline')});
+ assert.equal(await view.at(1),null);assert.equal(await view.at(2),null);assert.equal(calls,1);view.close();
+});

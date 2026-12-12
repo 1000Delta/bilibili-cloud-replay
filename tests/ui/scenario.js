@@ -145,7 +145,8 @@
     const made=makeClips({live_key:liveKey,start_time:start,end_time:end,live_info:{title:'测试场次',cover:'https://i0.hdslb.com/bfs/live/mock.jpg'}},{list:[{start_time:start,end_time:end}]});
     engine.verifiedUID='123';engine.rememberPublications('123',[]);engine.snapshot={uid:'123',created:env.now(),token:'timing-test',clips:made.clips,sessions:[session],published:[]};
     env.readASS=async()=> '[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:02:00.00,0:02:05.00,Default,测试用户,0,0,0,,通关<img src=x>\nDialogue: 0,0:02:15.00,0:02:20.00,Default,,0,0,0,,通过';
-    env.request=async(url,p,method)=>{check(method==='GET'&&url===ROUTES.sessionData,'timeline only reads official session data');return {http:200,json:{code:0,data:{ass_url:'https://i0.hdslb.com/mock.ass'}}};};
+    let streamReads=0;
+    env.request=async(url,p,method)=>{if(url===ROUTES.streams&&method==='GET'){streamReads++;return {http:200,json:{code:0,data:{list:[]}}};}check(method==='GET'&&url===ROUTES.sessionData,'timeline only reads official session data');return {http:200,json:{code:0,data:{ass_url:'https://i0.hdslb.com/mock.ass'}}};};
     let applied=null;timingEditor(engine.snapshot,liveKey,[made.clips[0].key],result=>applied=result);
     const t=()=>timingLayer.shadowRoot,tb=text=>[...t().querySelectorAll('button')].find(b=>b.textContent===text),input=label=>t().querySelector(`[aria-label="${label}"]`);
     check(t().querySelectorAll('input[type=range]').length===0&&t().querySelectorAll('.cut-axis [role=slider]').length===2,'only shared timeline has handles; no per-segment sliders');
@@ -248,6 +249,7 @@
     check(!preview.hidden&&prevLeft!==preview.style.left&&!preview.querySelector('img'),'preview follows cursor before requesting a frame');
     await new Promise(r=>setTimeout(r,150));
     check(preview.querySelector('img')?.alt===cutClock(Math.round((longEnd-start)*.35)),'paused cursor loads the correct timestamp');
+    check(preview.textContent.includes('关键帧（近似）')&&streamReads===1,'unavailable stream falls back visibly without repeated stream requests');
     timeline.dispatchEvent(new PointerEvent('pointerleave'));check(preview.hidden,'leaving axis hides preview');
     const oldCount=t().querySelectorAll('.segment').length;
     tb('手动切分').click();pointer(.2,'click');

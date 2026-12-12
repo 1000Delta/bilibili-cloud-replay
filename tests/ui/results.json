@@ -154,6 +154,7 @@
     "stale frame cannot replace latest selected time",
     "preview follows cursor before requesting a frame",
     "paused cursor loads the correct timestamp",
+    "unavailable stream falls back visibly without repeated stream requests",
     "leaving axis hides preview",
     "timeline click inserts one manual boundary",
     "ordinary axis clicks leave cuts unchanged",

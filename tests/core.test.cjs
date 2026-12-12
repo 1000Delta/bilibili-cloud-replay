@@ -776,3 +776,15 @@ test('a failed continuation preserves an existing snapshot and saved ledger',asy
  const original=await f.engine.scan({}, {pageSize:1}),saved=clone(f.store['123']);fail=true;
  await assert.rejects(f.engine.scan({}, {pageSize:12,force:true}),/分页提前/);assert.equal(f.engine.snapshot,original);assert.deepEqual(f.store['123'],saved);assert.equal(posts(f).length,0);
 });
+
+test('video preview reuses the scan without persisting stream URLs',async()=>{
+ const stream='https://test.bilivideo.com/replay.m3u8?temporary=preview-only';
+ const f=fixture({streamMap:{[REPLAY.live_key]:{list:[{...STREAM.list[0],stream}]}}});
+ let cache;f.e.cacheWrite=async(_,value)=>cache=value;
+ const plan=await f.engine.scan(),session=plan.sessions[0];
+ assert.equal((await f.engine.replaySources(plan,session))[0].url,stream);
+ assert.equal(f.calls.filter(c=>c.route==='streams').length,1);
+ assert(!JSON.stringify([plan,cache,f.store,f.engine.events]).includes('preview-only'));
+ f.engine.snapshot=null;
+ await assert.rejects(f.engine.replaySources(plan,session),/计划/);
+});

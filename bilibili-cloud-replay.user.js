@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.13.6
+// @version      0.14.0
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -16,6 +16,7 @@
 // @connect      api.bilibili.com
 // @connect      member.bilibili.com
 // @connect      *.hdslb.com
+// @connect      *.bilivideo.com
 // @noframes
 // ==/UserScript==
 /* No remote dependencies. Scanning never uploads images or publishes videos.
@@ -427,7 +428,7 @@
     assert(value!==''&&value!==null&&Number.isInteger(Number(value))&&Number(value)>=0&&Number(value)<=60000,'请求前间隔须为0–60000之间的整数毫秒');return Number(value);
   }
   class Engine {
-    constructor(env) {this.env=env;this.snapshot=null;this.stopped=false;this.events=[];this.coverOptions=new Map();this.coverWrites=Promise.resolve();this.publicationCheck=null;this.verifiedUID=null;this.scanTicket=null;}
+    constructor(env) {this.env=env;this.previewStreams=new WeakMap();this.snapshot=null;this.stopped=false;this.events=[];this.coverOptions=new Map();this.coverWrites=Promise.resolve();this.publicationCheck=null;this.verifiedUID=null;this.scanTicket=null;}
     log(event) {this.events.push({at:new Date(this.env.now()*1000).toISOString(),...event});this.events=this.events.slice(-800);this.env.log?.(event);}
     notify(event) {try {this.env.progress?.(event);} catch (_) {}}
     async call(route,params={},method='GET') {
@@ -602,7 +603,8 @@
             const signature=JSON.stringify([r.start_time,r.end_time,r.video_info?.replay_status,r.alarm_info]);
             const previous=cache.streams?.[r.live_key],ttl=this.env.now()-r.end_time<900?60:21600;
             const hit=!options.force&&previous?.signature===signature&&Number.isFinite(previous.at)&&this.env.now()>=previous.at&&this.env.now()-previous.at<ttl;
-            const stream=hit?previous.data:cleanStreams(await this.call('streams',{live_key:r.live_key,start_time:r.start_time,end_time:r.end_time}));
+            const stream=hit?previous.data:await this.call('streams',{live_key:r.live_key,start_time:r.start_time,end_time:r.end_time});
+            if(!hit)this.previewStreams.set(session,stream.list?.map(({start_time,end_time,stream})=>({start_time,end_time,stream}))||[]);
             streams[r.live_key]={signature,at:hit?previous.at:this.env.now(),data:cleanStreams(stream)};
             session.cachedRanges=hit;
             const made=makeClips(r,stream,session.topic);
@@ -727,6 +729,17 @@
     }
     endReview(session) {if(this.reviewSession===session)this.reviewSession=null;}
     reviewCurrent(plan,key) {return this.reviewSession?.plan===plan&&this.reviewSession.keys.has(key);}
+    async replaySources(plan,session){
+      assert(this.snapshot===plan&&this.scannedAccount()===plan.uid,'计划或账号已改变');
+      assert(this.env.now()-plan.created<900||this.reviewSession?.plan===plan,'计划已过期');
+      let list=this.previewStreams.get(session);
+      if(!list){
+        const data=await this.call('streams',{live_key:session.liveKey,start_time:session.start,end_time:session.end});
+        list=data.list;this.previewStreams.set(session,list);
+      }
+      assert(this.snapshot===plan&&this.scannedAccount()===plan.uid,'计划或账号已改变');
+      return list.filter(row=>row.stream).map(row=>({start:time(row.start_time),end:time(row.end_time),url:replayMediaURL(row.stream)}));
+    }
     async boundaryFrame(token,liveKey,boundary) {
       const plan=this.snapshot,session=plan?.sessions.find(s=>s.liveKey===liveKey);
       assert(session&&plan.token===token&&this.scannedAccount()===plan.uid,'计划或账号已改变');
@@ -925,6 +938,125 @@
   }
   // Cached plans and stream metadata contain no signed stream URLs or credentials.
   const CACHE_POLICY='v3-daily-7190';
+  function replayMediaURL(raw,base){
+    const url=new URL(raw,base);
+    assert(url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&
+      /\.(?:hdslb|bilivideo|bilivideo1|bilibili)\.com$/.test(url.hostname),'录像地址不可用');
+    return url.href;
+  }
+  function replayPlaylist(text,base){
+    assert(text.trimStart().startsWith('#EXTM3U'),'录像列表无效');
+    let init='',start=0,duration=0,gap=false;
+    const parts=[];
+    for(const line of text.split(/\r?\n/).map(s=>s.trim())){
+      if(line.startsWith('#EXT-X-MAP:')){
+        assert(!line.includes('BYTERANGE'),'不支持分段范围');
+        const uri=line.match(/URI="([^"]+)"/)?.[1];assert(uri,'缺少初始化地址');
+        init=replayMediaURL(uri,base);
+      }else if(line.startsWith('#EXTINF:'))duration=parseFloat(line.slice(8));
+      else if(line==='#EXT-X-GAP')gap=true;
+      else if(/^#EXT-X-(?:KEY|BYTERANGE|STREAM-INF):/.test(line))throw Error('不支持该录像格式');
+      else if(line&&!line.startsWith('#')){
+        assert(Number.isFinite(duration)&&duration>0,'录像分片时长无效');
+        const end=start+duration;
+        if(!gap)parts.push({start,end,init,url:replayMediaURL(line,base)});
+        start=end;duration=0;gap=false;
+      }
+    }
+    assert(parts.length,'无可用录像分片');
+    return parts;
+  }
+  async function decodeReplayFrame(files,offset,signal){
+    const video=document.createElement('video'),url=URL.createObjectURL(new Blob(files,{type:'video/mp4'}));
+    video.muted=true;video.preload='auto';
+    try{
+      await new Promise((resolve,reject)=>{
+        const fail=()=>reject(Error('无法定位视频帧'));
+        video.onerror=fail;
+        if(signal.aborted)return fail();
+        signal.addEventListener('abort',fail,{once:true});
+        video.onloadeddata=()=>{
+          // An isolated fMP4 fragment may retain the original media clock.
+          const start=video.currentTime;
+          if(offset===0)return resolve();
+          const target=start+offset;
+          if(!Number.isFinite(target)||target>=video.duration)return fail();
+          video.onseeked=()=>Math.abs(video.currentTime-target)<.1&&video.readyState>=2?resolve():fail();
+          video.currentTime=target;
+        };
+        video.src=url;
+      });
+      const canvas=document.createElement('canvas');
+      canvas.width=480;canvas.height=Math.max(1,Math.min(960,Math.round(480*video.videoHeight/video.videoWidth)));
+      canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
+      return canvas.toDataURL('image/jpeg',.85);
+    }finally{video.onerror=video.onseeked=video.onloadeddata=null;video.removeAttribute('src');video.load();URL.revokeObjectURL(url);}
+  }
+  function replayPreview(loadSources,read,decode=decodeReplayFrame){
+    let sources,controller,disabled=false;
+    const playlists=new Map(),files=new Map(),images=new Map();
+    async function bytes(url,signal){
+      if(!files.has(url)){
+        const data=await read(url,signal,false);
+        if(files.size>=3)files.delete(files.keys().next().value);
+        files.set(url,data);
+      }
+      return files.get(url);
+    }
+    return {
+      close(){disabled=true;controller?.abort();files.clear();images.clear();playlists.clear();},
+      async at(ts){
+        if(disabled)return null;
+        if(images.has(ts))return images.get(ts);
+        controller=new AbortController();
+        const {signal}=controller,timer=setTimeout(()=>controller.abort(),6500);
+        try{
+          sources??=await loadSources();
+          if(signal.aborted||!sources.length){disabled=true;return null;}
+          const row=sources.find(r=>ts>=r.start&&ts<r.end);
+          if(!row)return null;
+          if(!playlists.has(row.url))playlists.set(row.url,replayPlaylist(await read(row.url,signal,true),row.url));
+          const local=ts-row.start,part=playlists.get(row.url).find(p=>local>=p.start&&local<p.end);
+          if(!part)return null;
+          const fragments=await Promise.all([part.init,part.url].filter(Boolean).map(url=>bytes(url,signal)));
+          const image=await decode(fragments,local-part.start,signal);
+          if(signal.aborted)return null;
+          if(images.size>=48)images.delete(images.keys().next().value);
+          images.set(ts,image);return image;
+        }catch{disabled=true;return null;}
+        finally{clearTimeout(timer);controller.abort();}
+      }
+    };
+  }
+  async function readReplayMedia(url,signal,playlist){
+    const limit=playlist?8*1024*1024:64*1024*1024;
+    replayMediaURL(url);
+    if(env.transport()==='extension-http'){
+      const blob=await new Promise((resolve,reject)=>{
+        const fail=()=>reject(Error('扩展读取录像失败'));
+        if(signal.aborted)return fail();
+        const request=GM_xmlhttpRequest({method:'GET',url,responseType:'blob',anonymous:true,redirect:'error',timeout:6500,
+          onerror:fail,onabort:fail,ontimeout:fail,
+          onprogress:e=>{if(e.loaded>limit){fail();request?.abort();}},
+          onload:r=>{
+            if(r.status!==200||r.finalUrl&&r.finalUrl!==url||!r.response?.size||r.response.size>limit)return fail();
+            resolve(r.response);
+          }});
+        signal.addEventListener('abort',()=>{request?.abort();fail();},{once:true});
+      });
+      return playlist?blob.text():blob;
+    }
+    const response=await fetch(url,{signal,credentials:'omit',redirect:'error',referrerPolicy:'strict-origin'});
+    assert(response.ok&&Number(response.headers.get('content-length'))<=limit,'录像读取失败');
+    const reader=response.body.getReader(),chunks=[];let size=0;
+    for(;;){
+      const {done,value}=await reader.read();if(done)break;
+      size+=value.length;if(size>limit){await reader.cancel();throw Error('分片过大');}
+      chunks.push(value);
+    }
+    const blob=new Blob(chunks);
+    return playlist?blob.text():blob;
+  }
   function cleanStreams(data) {
     return {list:(data.list||[]).map(x=>({start_time:x.start_time,end_time:x.end_time})),
       ban_list:(data.ban_list||[]).map(x=>({start_time:x.start_time,end_time:x.end_time}))};
@@ -1587,7 +1719,7 @@
       }return changed;}
     };
   }
-  const core={keywordCuts,suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
+  const core={replayPlaylist,replayPreview,replayMediaURL,keywordCuts,suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
   if(typeof module==='object'&&module.exports) {module.exports=core;return;}
   if(window.top!==window.self) return;
   const env={
@@ -2284,6 +2416,13 @@
     `;
     const frameCache=new Map(),requests=new Map(),span=session.end-session.start;
     let version=0,frameTimer,stripTimer,stripVersion=0,activeRead=false,pending=null;
+    const modeLabel=el('label',' 视频帧预览'),videoMode=el('input');
+    videoMode.type='checkbox';videoMode.checked=true;modeLabel.prepend(videoMode);
+    modeLabel.title='悬停时按需读取录像分片。关闭后仅显示近似关键帧。';
+    timelineHeader.append(modeLabel);
+    const makePreview=()=>replayPreview(()=>engine.replaySources(snapshot,session),readReplayMedia);
+    let videoPreview=makePreview();
+    videoMode.onchange=()=>{hideFrame();videoPreview.close();if(videoMode.checked)engine.previewStreams.delete(session);videoPreview=makePreview();};
     function getFrame(ts){
       if(frameCache.has(ts))return Promise.resolve(frameCache.get(ts));
       if(!requests.has(ts)){
@@ -2300,7 +2439,7 @@
       clearTimeout(frameTimer);version++;pending=null;popup.hidden=cursor.hidden=true;
     }
     function clearFrames(){
-      hideFrame();clearTimeout(stripTimer);stripVersion++;observer.disconnect();frameCache.clear();
+      hideFrame();clearTimeout(stripTimer);stripVersion++;observer.disconnect();frameCache.clear();videoPreview.close();
     }
     function pointerTime(x){
       const rect=axis.getBoundingClientRect();
@@ -2310,10 +2449,17 @@
       if(closed||activeRead||!pending)return;
       const job=pending;pending=null;activeRead=true;
       try{
-        const frame=await getFrame(job.ts);
+        const range=session.ranges.find(([a,b])=>job.ts>=a&&job.ts<b)||session.ranges.find(([,b])=>job.ts===b);
+        const ts=range?Math.min(job.ts,range[1]-1):null;
+        if(engine.snapshot!==snapshot||engine.scannedAccount()!==snapshot.uid)throw Error('计划已改变');
+        const image=range&&videoMode.checked?await videoPreview.at(ts):null;
+        if(job.version!==version)return;
+        if(engine.snapshot!==snapshot||engine.scannedAccount()!==snapshot.uid)throw Error('计划已改变');
+        const frame=image?{url:image,ts}:await getFrame(job.ts);
         if(job.version!==version)return;
         const img=el('img');img.referrerPolicy='no-referrer';img.alt=caption.textContent;
         img.onerror=()=>{if(job.version===version){picture.textContent='截图加载失败';frameCache.delete(job.ts);}};
+        caption.textContent+=(image?' · 视频帧':' · 关键帧（近似）')+(frame.ts!==job.ts?' '+cutClock(frame.ts-session.start):'');
         picture.replaceChildren(img);img.src=frame.url;
       }catch{if(job.version===version)picture.textContent='当前时间暂无截图';}
       finally{activeRead=false;if(pending)void readFrame();}
