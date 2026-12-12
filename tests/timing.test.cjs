@@ -1,4 +1,15 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),C=require('../bilibili-cloud-replay.user.js');
+test('offsets are relative to each hit, never jump a gap, and deduplicate shared cut points',()=>{
+ const session={start:100,ranges:[[100,200],[210,300]]};
+ const cuts=session.ranges.map(([start,end])=>({start,end,topic:'直播'}));
+ const rows=[{offset:30,text:'a+b'},{offset:50,text:'A+B'},{offset:95,text:'a+b'}];
+ const split=offsets=>C.keywordCuts(cuts,rows,session,'a+b',0,null,offsets).cuts.map(c=>c.start);
+ assert.deepEqual(split([-10]),[100,120,140,185,210]);
+ assert.deepEqual(split([-10,10]),[100,120,140,160,185,210]);
+ assert.throws(()=>split([0,0]));
+ assert.throws(()=>split([NaN]));
+});
+
 test('keyword cuts use calibrated text hits, deduplicate seconds and respect recording gaps',()=>{
  const session={start:100,ranges:[[100,200],[230,400]]};
  const cuts=session.ranges.map(([start,end])=>({start,end,topic:'合成场次'}));
