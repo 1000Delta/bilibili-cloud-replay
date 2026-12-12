@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.13.5
+// @version      0.13.6
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -2280,9 +2280,7 @@
       .cut-offsets{display:flex;flex-wrap:wrap;gap:8px 16px;max-width:100%;padding:8px 12px;border:1px solid #b6ccdf;border-radius:9px;background:#f7fafd}
       .cut-offsets>div,.cut-offsets label{display:flex;align-items:center;gap:6px}
       .cut-offsets label{cursor:pointer}
-      .cut-offsets .inactive{color:#8490a0;filter:grayscale(1)}
-      .cut-offsets .inactive input{opacity:.7}
-      .cut-offsets input:disabled{background:#e9edf2;border-color:#d3dae3;color:#647181;cursor:not-allowed}
+      .cut-offsets label{flex-wrap:wrap}
     `;
     const frameCache=new Map(),requests=new Map(),span=session.end-session.start;
     let version=0,frameTimer,stripTimer,stripVersion=0,activeRead=false,pending=null;
@@ -2390,8 +2388,8 @@
       calibrationTitle.textContent='时间校准（可选）'+(!origin.validity.valid?' · 请输入整数秒':Number(origin.value)?' · '+origin.value+' 秒':'');
       page=0;minute=null;drawDanmaku();
     };
-    const highlights=el('div',undefined,'row'),before=el('input'),after=el('input'),topic=el('input');
-    for(const [input,label,value]of [[before,'弹幕前（秒）','60'],[after,'弹幕后（秒）','30']]){input.type='number';input.min='0';input.max=String(CHUNK);input.step='1';input.value=value;input.style.width='90px';input.setAttribute('aria-label',label);const l=el('label',label);l.append(input);highlights.append(l);}
+    const offsetsBox=el('div',undefined,'cut-offsets'),highlights=el('div',undefined,'row'),before=el('input'),after=el('input'),topic=el('input');
+    for(const [input,label,value]of [[before,'弹幕前（秒）','0'],[after,'弹幕后（秒）','30']]){input.type='number';input.min='0';input.max=String(CHUNK);input.step='1';input.value=value;input.style.width='90px';input.setAttribute('aria-label',label);const l=el('label',label);l.append(input);offsetsBox.append(l);}
     topic.type='text';topic.placeholder='专题主题，如：通过第三关';topic.setAttribute('aria-label','专题主题');highlights.append(topic);
     const search=el('input');search.type='text';search.placeholder='搜索用户或弹幕';search.setAttribute('aria-label','搜索用户或弹幕');const filter=el('div',undefined,'row');filter.append(search);button('显示全部分钟',()=>{minute=null;page=0;drawDanmaku();},filter);search.oninput=()=>{page=0;drawDanmaku();};
     const list=el('div',undefined,'list'),pager=el('div',undefined,'row');
@@ -2399,22 +2397,15 @@
     keywords.type='text';keywords.placeholder='多个关键词用逗号分隔';keywords.setAttribute('aria-label','弹幕关键词');
     keywordLine.classList.add('keyword-tools');
     keywordLine.append(el('strong','关键弹幕切片'),keywords);
-    const first=el('input'),second=el('input'),twice=el('input');
-    const offsetsBox=el('div',undefined,'cut-offsets');
-    offsetsBox.setAttribute('role','group');offsetsBox.setAttribute('aria-label','切分时间偏移');
-    twice.type='checkbox';twice.setAttribute('aria-label','第二次切分');
-    for(const [field,name,value] of [[first,'第一次偏移（秒）',0],[second,'第二次偏移（秒）',30]]){
-      const row=el('div');
-      field.type='number';field.step='1';field.value=value;field.setAttribute('aria-label',name);
-      if(field===second){
-        const label=el('label',name);label.prepend(twice);row.append(label);
-        twice.onchange=()=>{
-          second.disabled=!twice.checked;
-          row.classList.toggle('inactive',second.disabled);
-        };
-        twice.onchange();
-      }else row.append(el('span',name));
-      row.append(field);offsetsBox.append(row);
+    offsetsBox.setAttribute('role','group');offsetsBox.setAttribute('aria-label','弹幕前后时长');
+    const twice=el('input'),twiceLabel=el('label',' 弹幕后再切一刀');
+    twice.type='checkbox';twice.setAttribute('aria-label','第二次切分');twiceLabel.prepend(twice);
+    function cutTimes(both){
+      const pre=before.valueAsNumber,post=both?after.valueAsNumber:0;
+      assert([pre,post].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=CHUNK),
+        (both?'弹幕前后秒数':'弹幕前秒数')+'须为 0 至 '+CHUNK+' 的整数');
+      if(both)assert(pre+post>0,'弹幕前后秒数不能同时为 0');
+      return {pre,post};
     }
     const cutFeedback=el('div',undefined,'cut-feedback');
     cutFeedback.setAttribute('role','alert');
@@ -2444,11 +2435,11 @@
     function divide(useWindow,trigger){
       try{
         assert(rows.length,'请先读取本场弹幕或导入 ASS 文件');
-        if(useWindow)assert(before.value&&after.value,'请填写前后秒数');
-        const offsets=(twice.checked?[first,second]:[first]).map(field=>field.valueAsNumber);
+        const {pre,post}=cutTimes(useWindow||twice.checked);
+        const offsets=twice.checked?[-pre,post]:[-pre];
         const shift=mapping();
         const result=keywordCuts(cuts,rows,session,keywords.value,shift,useWindow?
-          {before:Number(before.value),after:Number(after.value),topic:topic.value}:null,offsets);
+          {before:pre,after:post,topic:topic.value}:null,offsets);
         const previous=new Set(cuts.flatMap(c=>[c.start,c.end]));
         cuts=result.cuts;drawCuts();
         const added=[...axis.querySelectorAll('.boundary')].filter(handle=>{
@@ -2470,11 +2461,11 @@
       const slot=el('div',undefined,'action-slot');parent.append(slot);return slot;
     }
     const offsetLine=el('div',undefined,'row');
-    offsetLine.append(offsetsBox);
+    offsetLine.append(twiceLabel);
     button('按命中时间切开',e=>divide(false,e.currentTarget),actionSlot(offsetLine));
-    offsetLine.append(el('small','负数提前，正数延后。','note'));
+    offsetLine.append(el('small','默认只在“弹幕前”切一刀。','note'));
     button('只取命中前后片段',e=>divide(true,e.currentTarget),actionSlot(highlights));
-    keywordLine.append(offsetLine,highlights);
+    keywordLine.append(offsetsBox,offsetLine,highlights,el('small','只取片段和逐条拆分均使用弹幕前后时长。','note'));
     const singleCut=el('div',undefined,'single-cut');
     singleCut.append(el('strong','逐条拆出片段'),el('small','时长和主题沿用上方设置。','note'));
     function mapping(){const n=Number(origin.value);assert(!origin.validity.badInput&&Number.isSafeInteger(n),'时间偏移必须为整数秒');return n;}
@@ -2496,7 +2487,7 @@
       const q=search.value.toLocaleLowerCase(),filtered=matches.map(r=>({...r,relative:r.offset+shift})).filter(r=>(minute===null||Math.floor(r.relative/60)===minute)&&(!q||(r.user+' '+r.text).toLocaleLowerCase().includes(q)));page=Math.min(page,Math.max(0,Math.ceil(filtered.length/50)-1));
       const table=el('table'),head=el('tr');for(const label of ['开播后时间','用户','弹幕','专题片段'])head.append(el('th',label));table.append(head);
       for(const row of filtered.slice(page*50,page*50+50)){const tr=el('tr'),at=row.relative;tr.append(el('td',at<0?'-'+cutClock(-at):cutClock(at)),el('td',row.user),messageCell(row.text));const td=el('td'),b=button('拆出片段',()=>{
-        try{const pre=Number(before.value),post=Number(after.value);assert(before.value!==''&&after.value!==''&&Number.isInteger(pre)&&Number.isInteger(post)&&pre>=0&&post>=0&&pre+post>0,'前后时长必须为非负整数，总长度大于零');const absolute=session.start+Math.floor(at),index=cuts.findIndex(c=>absolute>=c.start&&absolute<c.end);assert(index>=0,'此弹幕不在当前待投稿片段内');const c=cuts[index],start=Math.max(c.start,absolute-pre),end=Math.min(c.end,absolute+post);const next=splitAround(cuts,index,start,end,topic.value);validateCuts(session,next,true);cuts=next;drawCuts();notice.textContent=`已拆出 ${cutClock(start-session.start)}–${cutClock(end-session.start)}${start>absolute-pre||end<absolute+post?'（已截断到当前段边界）':''}。当前仅修改草稿。`;}catch(e){reportAt(b,e.message);}
+        try{const {pre,post}=cutTimes(true);const absolute=session.start+Math.floor(at),index=cuts.findIndex(c=>absolute>=c.start&&absolute<c.end);assert(index>=0,'此弹幕不在当前待投稿片段内');const c=cuts[index],start=Math.max(c.start,absolute-pre),end=Math.min(c.end,absolute+post);const next=splitAround(cuts,index,start,end,topic.value);validateCuts(session,next,true);cuts=next;drawCuts();notice.textContent=`已拆出 ${cutClock(start-session.start)}–${cutClock(end-session.start)}${start>absolute-pre||end<absolute+post?'（已截断到当前段边界）':''}。当前仅修改草稿。`;}catch(e){reportAt(b,e.message);}
       },td);b.disabled=at<0||at>=session.end-session.start;tr.append(td);table.append(tr);}list.append(table);if(!filtered.length)list.append(el('p','暂无匹配弹幕。可读取本场弹幕或导入 ASS。'));
       const prev=button('上一页',()=>{page--;drawDanmaku();},pager);prev.disabled=page===0;pager.append(el('span',`${filtered.length} 条 · 第 ${page+1}/${Math.max(1,Math.ceil(filtered.length/50))} 页${minute===null?'':' · '+cutClock(minute*60)}`));const next=button('下一页',()=>{page++;drawDanmaku();},pager);next.disabled=(page+1)*50>=filtered.length;
     }
