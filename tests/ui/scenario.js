@@ -167,6 +167,12 @@
     check(!t().querySelector('.calibrated').checked&&t().querySelectorAll('.cut-band').length===3&&t().querySelector('.boundary.new-cut')?.getAttribute('aria-valuenow')==='120','direct keyword click after loading inserts a visible cut without calibration checkbox');
     tb('按命中时间切开').click();
     check(t().querySelector('.keyword-tools .cut-feedback').textContent.includes('已存在')&&t().querySelectorAll('.cut-band').length===3,'repeat cut explains duplicate points beside the button');
+    check(tb('按命中时间切开').nextElementSibling?.classList.contains('cut-feedback'),'keyword error sits directly under its own button');
+    check(t().querySelector('.single-cut .calibrated')&&t().querySelector('.single-cut').nextElementSibling.classList.contains('list'),'time confirmation sits next to the individual cut list');
+    check(tb('应用分段并重新确认投稿').closest('.publish-options').querySelectorAll('input').length===2,'submission options share a group with the apply button');
+    input('弹幕前（秒）').value='';tb('只取命中前后片段').click();
+    check(tb('只取命中前后片段').nextElementSibling?.textContent.includes('前后秒数')&&!tb('按命中时间切开').nextElementSibling,'window error replaces stale feedback at the triggering button');
+    input('弹幕前（秒）').value='60';
     directKeyword.value='';directKeyword.dispatchEvent(new Event('input'));
     tb('重置本次调整').click();tb('从中间分成两段').click();
     const confirm=t().querySelector('.calibrated');confirm.checked=true;confirm.dispatchEvent(new Event('change'));input('专题主题').value='通过关卡';tb('拆出片段').click();check(t().querySelectorAll('.segment').length===4,'danmaku window split into before-topic-after');check([...t().querySelectorAll('.topic')].some(i=>i.value==='通过关卡'),'highlight topic applied');

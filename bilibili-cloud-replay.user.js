@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.13.2
+// @version      0.13.3
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -2248,7 +2248,7 @@
       splitButton.setAttribute('aria-pressed',String(enabled));
       axis.classList.toggle('splitting',enabled);
       splitButton.textContent=enabled?'退出切分':'手动切分';
-    },timelineHeader);
+    },actionSlot(timelineHeader));
     splitButton.setAttribute('aria-pressed','false');
     const strip=el('div',undefined,'filmstrip'),cursor=el('div',undefined,'cut-cursor');
     const popup=el('div',undefined,'time-preview'),caption=el('strong'),picture=el('div',undefined,'preview-picture');
@@ -2342,8 +2342,9 @@
         const at=pointerTime(event.clientX),next=splitAtTimes(cuts,[at]);
         assert(next.length>cuts.length,'请点击片段内部，避开已有分界或录像缺口');
         cuts=validateCuts(session,next,true);drawCuts();
-        notice.textContent='已在 '+cutClock(at-session.start)+' 切分，可继续点击时间轴。';
-      }catch(error){notice.textContent=error.message;}
+        cutFeedback.remove();
+        hover.textContent='已在 '+cutClock(at-session.start)+' 切分，可继续点击时间轴。';
+      }catch(error){reportAt(splitButton,error.message);}
     };
     let tileCount=0;
     function layoutStrip(){
@@ -2373,9 +2374,9 @@
       stripTimer=setTimeout(fill,250);
     }
     cursor.hidden=true;const observer=new ResizeObserver(layoutStrip);observer.observe(axis);
-    const controls=el('div',undefined,'row'),read=button('读取本场弹幕',async()=>{if(busy)return;busy=true;read.disabled=true;notice.textContent='正在读取弹幕…';try{const result=await engine.danmaku(liveKey,snapshot.token);if(closed)return;rows=result.rows;confirmed.checked=false;page=0;minute=null;notice.textContent=`读取 ${rows.length} 条，跳过 ${result.skipped} 条。请核对 ASS 时间零点后勾选校准确认；缺失用户名显示“未提供”。`;drawDanmaku();}catch(e){if(!closed)notice.textContent=e.message;}finally{busy=false;read.disabled=false;}},controls);
-    const file=el('input');file.type='file';file.accept='.ass,.ssa';file.setAttribute('aria-label','导入 ASS 弹幕文件');file.onchange=async()=>{const f=file.files[0];if(!f)return;try{assert(f.size<=8*1024*1024,'文件超过 8 MiB');const result=parseDanmakuASS(await f.text());if(closed)return;rows=result.rows;confirmed.checked=false;page=0;minute=null;notice.textContent=`导入 ${rows.length} 条，跳过 ${result.skipped} 条；请核对时间零点。`;drawDanmaku();}catch(e){notice.textContent=e.message;}};controls.append(file);
-    const calibration=el('div',undefined,'row'),origin=el('input');origin.type='number';origin.step='1';origin.value='0';origin.style.width='100px';origin.setAttribute('aria-label','ASS 零点相对开播秒数');const originLabel=el('label','ASS 零点相对开播（秒，可为负）：');originLabel.append(origin);const confirmed=el('input');confirmed.type='checkbox';confirmed.className='calibrated';const confirmLabel=el('label',' 已核对弹幕与录像的时间对应');confirmLabel.prepend(confirmed);calibration.append(originLabel,confirmLabel);
+    const controls=el('div',undefined,'row'),read=button('读取本场弹幕',async()=>{if(busy)return;busy=true;read.disabled=true;notice.textContent='正在读取弹幕…';try{const result=await engine.danmaku(liveKey,snapshot.token);if(closed)return;rows=result.rows;confirmed.checked=false;page=0;minute=null;notice.textContent=`读取 ${rows.length} 条，跳过 ${result.skipped} 条。缺失用户名显示“未提供”。`;drawDanmaku();}catch(e){if(!closed)reportAt(read,e.message);}finally{busy=false;read.disabled=false;}},actionSlot(controls));
+    const file=el('input');file.type='file';file.accept='.ass,.ssa';file.setAttribute('aria-label','导入 ASS 弹幕文件');file.onchange=async()=>{const f=file.files[0];if(!f)return;try{assert(f.size<=8*1024*1024,'文件超过 8 MiB');const result=parseDanmakuASS(await f.text());if(closed)return;rows=result.rows;confirmed.checked=false;page=0;minute=null;notice.textContent=`导入 ${rows.length} 条，跳过 ${result.skipped} 条；请核对时间零点。`;drawDanmaku();}catch(e){reportAt(file,e.message);}};actionSlot(controls).append(file);
+    const calibration=el('div',undefined,'row'),origin=el('input');origin.type='number';origin.step='1';origin.value='0';origin.style.width='100px';origin.setAttribute('aria-label','ASS 零点相对开播秒数');const originLabel=el('label','ASS 零点相对开播（秒，可为负）：');originLabel.append(origin);const confirmed=el('input');confirmed.type='checkbox';confirmed.className='calibrated';const confirmLabel=el('label',' 已核对弹幕与录像的时间对应');confirmLabel.prepend(confirmed);calibration.append(originLabel);
     calibration.append(el('span',session.missingSeconds?'本场存在录像缺口：拼接播放器时间可能不等于开播相对时间。请分段核对，无法用固定偏移对应时不要按弹幕切片。':'默认按开播时刻为 ASS 零点，请先对照官方回放核对。','note'));
     origin.oninput=()=>{confirmed.checked=false;page=0;minute=null;drawDanmaku();};confirmed.onchange=drawDanmaku;
     const highlights=el('div',undefined,'row'),before=el('input'),after=el('input'),topic=el('input');
@@ -2390,7 +2391,6 @@
     const first=el('input'),second=el('input'),twice=el('input');
     const offsetsBox=el('div',undefined,'cut-offsets');
     offsetsBox.setAttribute('role','group');offsetsBox.setAttribute('aria-label','切分时间偏移');
-    keywordLine.append(offsetsBox);
     twice.type='checkbox';twice.setAttribute('aria-label','第二次切分');
     for(const [field,name,value] of [[first,'第一次偏移（秒）',0],[second,'第二次偏移（秒）',30]]){
       const row=el('div');
@@ -2406,15 +2406,31 @@
       row.append(field);offsetsBox.append(row);
     }
     const cutFeedback=el('div',undefined,'cut-feedback');
-    cutFeedback.setAttribute('role','status');
+    cutFeedback.setAttribute('role','alert');
+    function reportAt(control,text){
+      if(closed||!control.isConnected)return;
+      cutFeedback.textContent=text;
+      control.after(cutFeedback);
+      cutFeedback.scrollIntoView({block:'nearest'});
+    }
+    dialog.addEventListener('input',()=>cutFeedback.remove(),true);
+    dialog.addEventListener('click',event=>{
+      if(event.target.closest('button'))cutFeedback.remove();
+    },true);
     style.textContent+=`
-      .cut-feedback{flex-basis:100%;color:#a13e20;font-weight:600}
+      .cut-feedback{display:block;max-width:34ch;padding:5px 8px;border-radius:6px;background:#fff0ed;color:#a13e20;font-size:12px;overflow-wrap:anywhere}
+      .action-slot{display:inline-flex;flex-direction:column;align-items:flex-start;vertical-align:top;max-width:100%}
+      .keyword-tools .row{flex-basis:100%;margin:0}
+      .single-cut{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 10px;background:#edf5fa;border-radius:8px}
+      .publish-options{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;border:1px solid #d5e1ec;padding:6px 10px;border-radius:9px}
+      .sticky-actions{flex-wrap:wrap}
+      .sticky-actions .cut-feedback{max-width:45ch}
       .cut-feedback:empty{display:none}
       .cut-axis .boundary.new-cut{background:#c24e12!important;z-index:3}
       .cut-axis .boundary.first-cut .boundary-time{display:block}
     `;
     keywords.oninput=()=>{minute=null;page=0;search.value='';drawDanmaku();};
-    function divide(useWindow){
+    function divide(useWindow,trigger){
       try{
         assert(rows.length,'请先读取本场弹幕或导入 ASS 文件');
         if(useWindow)assert(before.value&&after.value,'请填写前后秒数');
@@ -2436,19 +2452,23 @@
         notice.textContent='';
         target.scrollIntoView({block:'center',inline:'center'});
       }catch(error){
-        cutFeedback.textContent=error.message;
-        cutFeedback.scrollIntoView({block:'nearest'});
+        reportAt(trigger,error.message);
       }
     }
-    button('按命中时间切开',()=>divide(false),keywordLine);
-    button('只取命中前后片段',()=>divide(true),keywordLine);
-    keywordLine.append(el('small','切点相对弹幕时间，负数提前、正数延后。只取前后片段使用上方时长。','note'));
-    keywordLine.append(cutFeedback);
-    keywordLine.addEventListener('input',()=>{cutFeedback.textContent='';});
+    function actionSlot(parent){
+      const slot=el('div',undefined,'action-slot');parent.append(slot);return slot;
+    }
+    const offsetLine=el('div',undefined,'row');
+    offsetLine.append(offsetsBox);
+    button('按命中时间切开',e=>divide(false,e.currentTarget),actionSlot(offsetLine));
+    offsetLine.append(el('small','负数提前，正数延后。','note'));
+    button('只取命中前后片段',e=>divide(true,e.currentTarget),actionSlot(highlights));
+    keywordLine.append(offsetLine,highlights);
+    const singleCut=el('div',undefined,'single-cut');
+    singleCut.append(el('strong','逐条拆出片段'),confirmLabel,el('small','勾选后可使用下方每条弹幕的“拆出片段”，时长和主题沿用上方设置。','note'));
     function mapping(){const n=Number(origin.value);assert(origin.value.trim()&&Number.isSafeInteger(n),'时间偏移必须为整数秒');return n;}
     function drawDanmaku(){
-      cutFeedback.textContent='';
-      bar.replaceChildren();list.replaceChildren();pager.replaceChildren();let shift;try{shift=mapping();}catch(e){notice.textContent=e.message;return;}
+      bar.replaceChildren();list.replaceChildren();pager.replaceChildren();let shift;try{shift=mapping();}catch(e){reportAt(origin,e.message);return;}
       const terms=keywordTerms(keywords.value);list.scrollTop=0;
       const matches=terms.length?rows.filter(row=>terms.some(term=>row.text.toLowerCase().includes(term))):rows;
       const pattern=terms.length?new RegExp(terms.map(term=>term.replace(/[.*+?^$()|[\]{}\\]/g,'\\$&')).join('|'),'giu'):null;
@@ -2465,7 +2485,7 @@
       const q=search.value.toLocaleLowerCase(),filtered=matches.map(r=>({...r,relative:r.offset+shift})).filter(r=>(minute===null||Math.floor(r.relative/60)===minute)&&(!q||(r.user+' '+r.text).toLocaleLowerCase().includes(q)));page=Math.min(page,Math.max(0,Math.ceil(filtered.length/50)-1));
       const table=el('table'),head=el('tr');for(const label of ['开播后时间','用户','弹幕','专题片段'])head.append(el('th',label));table.append(head);
       for(const row of filtered.slice(page*50,page*50+50)){const tr=el('tr'),at=row.relative;tr.append(el('td',at<0?'-'+cutClock(-at):cutClock(at)),el('td',row.user),messageCell(row.text));const td=el('td'),b=button('拆出片段',()=>{
-        try{assert(confirmed.checked,'请先核对时间对应');const pre=Number(before.value),post=Number(after.value);assert(before.value!==''&&after.value!==''&&Number.isInteger(pre)&&Number.isInteger(post)&&pre>=0&&post>=0&&pre+post>0,'前后时长必须为非负整数，总长度大于零');const absolute=session.start+Math.floor(at),index=cuts.findIndex(c=>absolute>=c.start&&absolute<c.end);assert(index>=0,'此弹幕不在当前待投稿片段内');const c=cuts[index],start=Math.max(c.start,absolute-pre),end=Math.min(c.end,absolute+post);const next=splitAround(cuts,index,start,end,topic.value);validateCuts(session,next,true);cuts=next;drawCuts();notice.textContent=`已拆出 ${cutClock(start-session.start)}–${cutClock(end-session.start)}${start>absolute-pre||end<absolute+post?'（已截断到当前段边界）':''}。请核对分段，应用后仍需确认投稿。`;}catch(e){notice.textContent=e.message;}
+        try{assert(confirmed.checked,'请先核对时间对应');const pre=Number(before.value),post=Number(after.value);assert(before.value!==''&&after.value!==''&&Number.isInteger(pre)&&Number.isInteger(post)&&pre>=0&&post>=0&&pre+post>0,'前后时长必须为非负整数，总长度大于零');const absolute=session.start+Math.floor(at),index=cuts.findIndex(c=>absolute>=c.start&&absolute<c.end);assert(index>=0,'此弹幕不在当前待投稿片段内');const c=cuts[index],start=Math.max(c.start,absolute-pre),end=Math.min(c.end,absolute+post);const next=splitAround(cuts,index,start,end,topic.value);validateCuts(session,next,true);cuts=next;drawCuts();notice.textContent=`已拆出 ${cutClock(start-session.start)}–${cutClock(end-session.start)}${start>absolute-pre||end<absolute+post?'（已截断到当前段边界）':''}。请核对分段，应用后仍需确认投稿。`;}catch(e){reportAt(b,e.message);}
       },td);b.disabled=!confirmed.checked||at<0||at>=session.end-session.start;tr.append(td);table.append(tr);}list.append(table);if(!filtered.length)list.append(el('p','暂无匹配弹幕。可读取本场弹幕或导入 ASS。'));
       const prev=button('上一页',()=>{page--;drawDanmaku();},pager);prev.disabled=page===0;pager.append(el('span',`${filtered.length} 条 · 第 ${page+1}/${Math.max(1,Math.ceil(filtered.length/50))} 页${minute===null?'':' · '+cutClock(minute*60)}`));const next=button('下一页',()=>{page++;drawDanmaku();},pager);next.disabled=(page+1)*50>=filtered.length;
     }
@@ -2514,13 +2534,13 @@
         if(!publish.checked)box.style.background='#eef1f5';
         const times=el('div',undefined,'time-inputs');for(const [field,label]of [['start','开始'],['end','结束']]){
           const l=el('label',label+' '),text=el('input');text.type='text';text.value=cutClock(c[field]-session.start);text.setAttribute('aria-label',`片段 ${index+1} ${label}时间`);
-          text.onchange=()=>{try{moveBoundary(index,field,session.start+cutTime(text.value));notice.textContent='分界已调整，相邻片段时间已同步。';drawCuts();}catch(e){notice.textContent=e.message;text.value=cutClock(c[field]-session.start);}};l.append(text);times.append(l);
+          text.onchange=()=>{try{moveBoundary(index,field,session.start+cutTime(text.value));notice.textContent='分界已调整，相邻片段时间已同步。';drawCuts();}catch(e){reportAt(text,e.message);text.value=cutClock(c[field]-session.start);}};l.append(text);times.append(l);
         }box.append(times);
-        button('从中间分成两段',()=>{try{const mid=Math.floor((c.start+c.end)/2);assert(mid>c.start,'片段过短');const next=splitAround(cuts,index,c.start,mid,c.topic);validateCuts(session,next,true);cuts=next;drawCuts();}catch(e){notice.textContent=e.message;}},box);
+        const midpoint=button('从中间分成两段',()=>{try{const mid=Math.floor((c.start+c.end)/2);assert(mid>c.start,'片段过短');const next=splitAround(cuts,index,c.start,mid,c.topic);validateCuts(session,next,true);cuts=next;drawCuts();}catch(e){reportAt(midpoint,e.message);}},actionSlot(box));
         const remove=button('移除此段',()=>{cuts.splice(index,1);drawCuts();},box);remove.disabled=cuts.length===1;segments.append(box);
       });const long=cuts.filter(c=>c.publish!==false&&c.end-c.start>CHUNK);apply.disabled=busy||long.length>0||(!appendReplay.checked&&cuts.every(c=>c.publish===false));apply.title=long.length?'请先拆分标红的超长片段':'';if(redraw){drawAxis();drawDanmaku();}
     }
-    const actions=el('div',undefined,'row');const close=()=>{if(busy){notice.textContent='正在读取或应用，请稍后关闭。';return;}closed=true;clearFrames();disposeZoom();layer.remove();timingLayer=null;cancelTiming=null;};cancelTiming=()=>{closed=true;clearFrames();disposeZoom();layer.remove();timingLayer=null;cancelTiming=null;};
+    const actions=el('div',undefined,'row');const close=()=>{if(busy){reportAt(cancel,'正在读取或应用，请稍后关闭。');return;}closed=true;clearFrames();disposeZoom();layer.remove();timingLayer=null;cancelTiming=null;};cancelTiming=()=>{closed=true;clearFrames();disposeZoom();layer.remove();timingLayer=null;cancelTiming=null;};
     const count=el('strong'),appendReplay=el('input'),replayLabel=el('label');
     const defaults=snapshot.clips.filter(c=>c.liveKey===liveKey&&!c.manual&&!c.blocked);
     appendReplay.type='checkbox';appendReplay.disabled=!defaults.length;appendReplay.checked=!!defaults.length&&original.some(c=>c.manual)&&defaults.some(c=>selectedKeys.includes(c.key));appendReplay.onchange=()=>drawCuts(false);
@@ -2530,10 +2550,13 @@
     prefixChoice.type='checkbox';prefixChoice.className='highlight-prefix';
     prefixChoice.checked=original.some(c=>c.manual&&c.highlightPrefix);
     prefixLabel.append(prefixChoice,document.createTextNode(' 手动切片标题加【直播切片】前缀'));
-    actions.append(count,prefixLabel,replayLabel);
-    button('取消调整',close,actions);button('重置本次调整',()=>{cuts=original.map(c=>({start:c.start,end:c.end,topic:c.topic}));drawCuts();},actions);
-    const apply=button('应用分段并重新确认投稿',async()=>{if(busy||closed)return;busy=true;apply.disabled=true;try{const result=await engine.planHighlights(snapshot.token,original.map(c=>c.key),liveKey,structuredClone(cuts),appendReplay.checked,prefixChoice.checked);if(closed)return;busy=false;close();onApplied(result);}catch(e){notice.textContent=e.message;}finally{busy=false;apply.disabled=false;}},actions);apply.className='primary';
-    actions.classList.add('sticky-actions');dialog.append(heading,intro,timeline,el('h4','片段详情'),segments,el('h4','弹幕素材'),controls,calibration,highlights,keywordLine,filter,list,pager,notice,actions);dialog.oncancel=e=>{e.preventDefault();close();};shadow.append(style,dialog);document.body.append(layer);drawCuts();drawDanmaku();dialog.showModal();
+    actions.append(count);
+    const publishOptions=el('div',undefined,'publish-options');
+    publishOptions.append(prefixLabel,replayLabel);
+    const cancel=button('取消调整',close,actionSlot(actions));button('重置本次调整',()=>{cuts=original.map(c=>({start:c.start,end:c.end,topic:c.topic}));drawCuts();},actions);
+    actions.append(publishOptions);
+    const apply=button('应用分段并重新确认投稿',async()=>{if(busy||closed)return;busy=true;apply.disabled=true;try{const result=await engine.planHighlights(snapshot.token,original.map(c=>c.key),liveKey,structuredClone(cuts),appendReplay.checked,prefixChoice.checked);if(closed)return;busy=false;close();onApplied(result);}catch(e){reportAt(apply,e.message);}finally{busy=false;apply.disabled=false;}},actionSlot(publishOptions));apply.className='primary';
+    actions.classList.add('sticky-actions');dialog.append(heading,intro,timeline,el('h4','片段详情'),segments,el('h4','弹幕素材'),controls,notice,calibration,keywordLine,filter,singleCut,list,pager,actions);dialog.oncancel=e=>{e.preventDefault();close();};shadow.append(style,dialog);document.body.append(layer);drawCuts();drawDanmaku();dialog.showModal();
   }
   async function review(preservedDrafts={}){
     if(reviewLayer?.isConnected||active||invalid||!plan||!chosen.size)return;
