@@ -139,3 +139,12 @@ test('ambiguous label edits remain reconciliation-only across repeated manual at
  const f=fixture({timeout:true,noApply:true});f.ledger().tasks.clip={state:'posted',avid:'1',approvedTags:['补充标签'],tagUpdate:{state:'pending'}};
  assert.equal((await f.editor.applyPublicationTags(['clip']))[0].state,'unknown');await f.editor.applyPublicationTags(['clip']);assert.equal(f.edits().length,1);
 });
+
+test('current title supersedes a stale topic, even for long titles and cleared inputs',()=>{
+ const topic='原有主题',dictionary=[[topic,['旧词典标签']]];
+ const tags=title=>C.suggestVideoTags({title,topic,dictionary}).map(t=>t.value);
+ assert.ok(tags('当前主题 2026-01-01 补充内容').includes('补充内容'));
+ assert.deepEqual(tags('当前主题'),['当前主题','直播回放','直播切片']);
+ assert.deepEqual(tags(''),['直播回放','直播切片']);
+ assert.deepEqual(tags('合成音游 仮想メロディー MASTER FC SSS+'),['合成音游','仮想メロディー','MASTER','FC','SSS+','直播回放','直播切片']);
+});

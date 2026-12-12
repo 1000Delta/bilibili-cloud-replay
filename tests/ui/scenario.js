@@ -53,6 +53,9 @@
     await tick();check(ui().querySelectorAll('.edit-diff').length===2,'both before-after previews shown');
     btn('确认保存预览中的修改').click();await wait();check(posts===3&&second.archive.title==='批量标题【候选】','batch confirmation writes each selected manuscript once');
     btn('关闭').click();
+    check(remote.archive.tag.split(',').includes('批量更新'),'batch title changes regenerate suggestions before saving');
+    // The batch save already added all candidates from the previous title.
+    remote.archive.title='全新稿件标题';
     // Cover/tag review uses generated pixels and fake endpoints only.
     const mediaCanvas=document.createElement('canvas');mediaCanvas.width=320;mediaCanvas.height=180;mediaCanvas.getContext('2d').fillRect(0,0,320,180);
     const mediaBlob=await new Promise(resolve=>mediaCanvas.toBlob(resolve,'image/jpeg')),mediaURL=mediaCanvas.toDataURL('image/jpeg');
@@ -68,7 +71,9 @@
     openManuscriptEditor([{avid:'1',title:'合成稿件',state:'已投稿'}]);await wait();
     check(ui().querySelectorAll('.tag-suggestions:not(.tag-manual) .tag-toggle[aria-pressed="true"]').length>0,'posted manuscript automatically generates selectable tag suggestions');
     const chipBox=ui().querySelector('.tag-suggestions:not(.tag-manual)'),tagToggle=()=>chipBox.querySelector('.tag-toggle'),tagEdit=()=>chipBox.querySelector('.tag-edit'),tagDialog=()=>chipBox.querySelector('.tag-editor'),tagDialogButton=text=>[...tagDialog().querySelectorAll('button')].find(b=>b.textContent===text);
-    const mediaTitle=ui().querySelector('[aria-label="标题 · av1"]');mediaTitle.value='合成冒险 PC 2026-01-01 01 初见首领【挑战】';mediaTitle.dispatchEvent(new Event('input'));btn('重新生成标签').click();
+    const mediaTitle=ui().querySelector('[aria-label="标题 · av1"]');mediaTitle.value='合成冒险 PC 2026-01-01 01 初见首领【挑战】';mediaTitle.dispatchEvent(new Event('input'));
+    check(chipBox.textContent.includes('合成冒险'),'editing an archive title refreshes suggestions without a button click');
+    btn('重新生成标签').click();
     check([...chipBox.querySelectorAll('.tag-toggle')].every(b=>b.getAttribute('aria-pressed')==='true'),'generated tag chips start selected');
     const selectedColor=getComputedStyle(tagToggle().parentElement).backgroundColor;tagToggle().click();
     const chip=tagToggle().parentElement;getComputedStyle(chip).backgroundColor;
@@ -115,6 +120,14 @@
     beforePost.value='投稿自定义';beforePost.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));
     check([...reviewUI().querySelectorAll('.tag-toggle')].some(b=>b.textContent==='投稿自定义'&&b.getAttribute('aria-pressed')==='true')&&publishCalls===0,'manual tag entry before publication stays local');
     [...reviewUI().querySelectorAll('.tag-toggle')].find(b=>b.textContent==='投稿自定义').click();
+    const reviewTitle=reviewUI().querySelector('.title-input');
+    reviewTitle.value='合成音游 仮想メロディー MASTER FC SSS+';reviewTitle.dispatchEvent(new Event('input'));
+    const reviewTags=()=>[...reviewUI().querySelectorAll('.tag-toggle')].map(n=>n.textContent);
+    check(reviewTags().includes('仮想メロディー')&&!reviewTags().includes(originalTag)&&reviewTags().includes('投稿自定义'),'new title replaces stale topic suggestions and keeps custom labels');
+    mediaReviewButton('重新生成标签').click();
+    check(reviewTags().includes('仮想メロディー')&&reviewTags().includes('投稿自定义'),'regeneration uses the current input and keeps manual labels');
+    mediaReviewButton('恢复自动标题').click();
+    check(!reviewTags().includes('仮想メロディー')&&reviewTags().includes(originalTag),'restoring automatic title restores its suggestions');
     const draftBox=reviewUI().querySelector('.tag-suggestions:not(.tag-manual)'),splitFrame=[...draftBox.querySelectorAll('.tag-comparison')].find(f=>f.querySelector('h4').textContent==='词典拆分');
     const toggles=(frame,side)=>[...frame.querySelectorAll('[data-side="'+side+'"] .tag-toggle')];
     const splitLabels=toggles(splitFrame,'dictionary'),originalLabel=toggles(splitFrame,'default')[0];

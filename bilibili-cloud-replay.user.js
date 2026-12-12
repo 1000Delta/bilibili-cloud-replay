@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.15.5
+// @version      0.15.6
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -1205,14 +1205,15 @@
     };
   }
   // Suggestions are local and deterministic. Dates and episode counters are not tags.
-  function suggestVideoTags({title='',topic='',existing=[],dictionary=[],preference=()=>null}={}){
+  function suggestVideoTags({title,topic='',existing=[],dictionary=[],preference=()=>null}={}){
     const seen=new Set(uniqueTags(existing).map(tagKey)),out=[],budget=Math.max(0,10-seen.size);
     const candidates=[],offer=(value,reason)=>candidates.push({value,reason});
     const clean=value=>String(value).replace(/\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b.*$/u,'').replace(/[【（\[(].*?[】）\])]/gu,' ').replace(/\s+\d{2,3}\s*$/u,'').trim();
-    const base=clean(topic)||clean(title);offer(base,'直播主题 / 标题');
+    title=String(title??topic).trim();
+    const base=clean(title);offer(base,'当前标题');
     for(const part of base.split(/\s*[|｜·:：]\s*|\s+(?:PC|PS[345]|XBOX|NS|困难难度|最高难度|实况|直播回放)\b/iu))offer(part,'主题关键词');
     for(const tag of bracketTags(title))offer(tag,'标题括号');
-    const suffix=/\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\s+\d{1,3}\s+(.+)$/u.exec(title)?.[1];
+    const suffix=/\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\s+(?:\d{1,3}(?:\s+|$))?(.+)$/u.exec(title)?.[1];
     if(suffix)for(const part of suffix.split(/[|｜·，,：:]/u))offer(clean(part),'本段主题');
     for(const tag of String(title).matchAll(/[#＃]([^#＃\s,，]{2,20})/gu))offer(tag[1],'标题话题');
     offer('直播回放','视频类型');offer('直播切片','视频类型');
@@ -1228,10 +1229,9 @@
     const splitWords=value=>value.split(/[\s|｜·:：,，、;；]+/u).filter(Boolean);
     if(dictionary.length){
       const tokenize=dictionaryTokenizer(dictionary);
-      if(topic&&clean(title)!==base)candidates.push({value:clean(title),reason:'编辑后的标题',matchesOnly:true});
       for(const candidate of candidates){
         const parts=tokenize(candidate.value);
-        if(!parts.some(p=>p.labels)){if(!candidate.matchesOnly)ordinary.push(candidate);continue;}
+        if(!parts.some(p=>p.labels)){ordinary.push(candidate);continue;}
         // With no default boundary around a hit, the original one-piece tag is the alternative.
         const hits=parts.filter(p=>p.labels);
         const onlyKnownWords=hits.every(hit=>hit.labels.length===1&&tagKey(hit.labels[0])===tagKey(hit.value));
@@ -1242,13 +1242,16 @@
         }
         for(const part of parts){
           if(part.labels)addGroup(part.value,part.labels.length>1?[part.value]:splitWords(part.value),part.labels);
-          else if(!candidate.matchesOnly)for(const value of splitWords(part.value))ordinary.push({value,reason:candidate.reason});
+          else for(const value of splitWords(part.value))ordinary.push({value,reason:candidate.reason});
         }
       }
     }else ordinary.push(...candidates);
+    // Split long phrases after dictionary matching, so known multi-word names stay intact.
+    const phrases=ordinary.flatMap(row=>row.value.length>20
+      ?splitWords(row.value).map(value=>({...row,value})):row);
     const occupied=new Set(seen),selected=new Set();
     const suppress=new Set([...groups.values()].flatMap(g=>g.defaults.map(tagKey)));
-    for(const candidate of [...known,...ordinary]){
+    for(const candidate of [...known,...phrases]){
       const learned=candidate.reason==='词典',value=learned?candidate.value:candidate.value.replace(/[,，\r\n\u0000-\u001f]/g,' ').replace(/\s+/g,' ').trim();
       const key=tagKey(value);
       if(!value||value.length>20||(!learned&&(value.length<2||/^\d+$/.test(value)||suppress.has(key)))||occupied.has(key))continue;
@@ -2141,7 +2144,7 @@
             const selected=!row.selected;
             selectedValues(rows.map(r=>r===row?{...r,selected}:r));
             if(!source.rule)GM_setValue(selectionPrefix+tagKey(row.value),selected);
-            row.selected=selected;
+            row.selected=selected;if(selected)discarded=false;
             chip.dataset.selected=String(selected);
             toggle.setAttribute('aria-pressed',String(selected));
             notice.textContent='';onChange();
@@ -2154,16 +2157,25 @@
         const icon=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS(icon.namespaceURI,'path');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true');path.setAttribute('d','m16 3 5 5-12 12-6 1 1-6ZM14 5l5 5');path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');path.setAttribute('stroke-width','1.8');path.setAttribute('stroke-linejoin','round');icon.append(path);edit.append(icon);container.append(chip);
       }if(!rows.length&&!manual)list.append(el('small','没有新的标签建议。'));
     }
+    let generatedTitle,discarded=false;
     function generate(){
+      generatedTitle=source.title().trim();
+      const pinned=rows.filter(r=>r.reason==='手动添加'||r.reason==='手动编辑');
+      const keep=new Set(pinned.map(r=>tagKey(r.value)));
       const reserved=new Set((source.reserved?.()||[]).map(tagKey));
-      const suggestions=suggestVideoTags({title:source.title(),topic:source.topic||'',existing:source.existing?.()||[],
+      const suggestions=suggestVideoTags({title:generatedTitle,existing:[...(source.existing?.()||[]),...pinned.filter(r=>r.selected).map(r=>r.value)],
         dictionary:savedTagEdits(source.uid),preference:key=>reserved.has(key)?false:GM_getValue(selectionPrefix+key,null)
       });
-      return suggestions.filter(row=>!reserved.has(tagKey(row.value))).map(r=>({...r,id:++nextId,selected:r.selected??true}));
+      const fresh=suggestions.filter(row=>!reserved.has(tagKey(row.value))&&!keep.has(tagKey(row.value)));
+      return [...pinned,...fresh.map(r=>({...r,id:++nextId,selected:!discarded&&(r.selected??true)}))];
     }
-    const regenerate=()=>{closeEditor(false);rows=generate();paint();onChange();};
-    const retain=()=>{try{selectedValues(rows.map(r=>({...r,selected:true})));rows.forEach(r=>r.selected=true);paint();onChange();}catch(e){notice.textContent=e.message;}};
-    const discard=()=>{rows.forEach(r=>r.selected=false);paint();onChange();};
+    function refreshTitle(){
+      if(manual||generatedTitle===source.title().trim())return;
+      rows=generate();paint();
+    }
+    const regenerate=()=>{closeEditor(false);discarded=false;rows=generate();paint();onChange();};
+    const retain=()=>{try{selectedValues(rows.map(r=>({...r,selected:true})));discarded=false;rows.forEach(r=>r.selected=true);paint();onChange();}catch(e){notice.textContent=e.message;}};
+    const discard=()=>{discarded=true;rows.forEach(r=>r.selected=false);paint();onChange();};
     function replace(values,selected=true){
       rows=uniqueTags(values).map(value=>({id:++nextId,value,selected,reason:source.heading}));
       paint();
@@ -2173,7 +2185,7 @@
         const proposed=rows.map(row=>({...row}));
         for(const value of approvedVideoTags(values)){
           const found=proposed.find(row=>tagKey(row.value)===tagKey(value));
-          if(found)found.selected=true;
+          if(found){found.selected=true;found.reason='手动添加';}
           else proposed.push({id:++nextId,value,selected:true,reason:'手动添加'});
         }
         selectedValues(proposed);
@@ -2202,7 +2214,7 @@
     }
     button('全部保留',retain,box);button('全部丢弃',discard,box);parent.append(box);
     return {values:()=>selectedValues(rows),all:()=>rows.map(r=>r.value),replace,add,exclude,
-      disable:value=>{disabled=value;if(value)closeEditor(false);for(const n of box.querySelectorAll('button,input,textarea,select'))n.disabled=value;},regenerate,retain,discard,box};
+      disable:value=>{disabled=value;if(value)closeEditor(false);for(const n of box.querySelectorAll('button,input,textarea,select'))n.disabled=value;},refreshTitle,regenerate,retain,discard,box};
   }
   let editLayer=null;
   function openManuscriptEditor(infos){
@@ -2258,7 +2270,7 @@
         button('应用规则到草稿',()=>{try{
           // Always derive from the fetched base: clicking twice cannot double-append.
           const drafts=session.items.map(item=>editTarget(item.data,{find:find.value,replace:replace.value,prefix:prefix.value,suffix:suffix.value,addTags:add.values(),removeTags:remove.values(),descMode:mode.value,desc:desc.value}));
-          entries.forEach((entry,i)=>{entry.title.value=drafts[i].title;entry.tags.replace(drafts[i].tag.split(','));entry.tagsUI.exclude([...entry.tags.all(),...remove.values()]);entry.desc.value=drafts[i].desc;entry.candidates.replaceChildren();});invalidate();
+          entries.forEach((entry,i)=>{entry.title.value=drafts[i].title;entry.tags.replace(drafts[i].tag.split(','));entry.tagsUI.refreshTitle();entry.tagsUI.exclude([...entry.tags.all(),...remove.values()]);entry.desc.value=drafts[i].desc;entry.candidates.replaceChildren();});invalidate();
         }catch(error){notice.textContent=error.message;}},bulk);content.append(bulk);
       }
       for(const item of session.items){
@@ -2279,6 +2291,12 @@
         },box);
         const entry={aid:item.aid,title,tags,desc,candidates,result,coverChoice:null,coverReady:true};
         entry.tagsUI=tagChooser(box,{...source,title:()=>title.value,existing:tags.values,reserved:tags.all,hideAdd:true},invalidate);
+        title.oninput=event=>{
+          candidates.replaceChildren();
+          if(!event.isComposing)entry.tagsUI.refreshTitle();
+          invalidate();
+        };
+        title.oncompositionend=()=>{entry.tagsUI.refreshTitle();invalidate();};
         const coverBox=el('div'),image=el('img'),coverNote=el('p','当前封面；随机预览不会上传。','hint');image.className='edit-cover';image.alt='封面预览 · av'+item.aid;image.referrerPolicy='no-referrer';image.src=coverURL(item.data.archive.cover);coverBox.append(image,coverNote);
         button('随机更新封面',()=>work(async()=>{
           const choice=await manuscriptEditor.randomCover(session,item.aid,entry.coverChoice);issuedChoices.add(choice.id);
@@ -3308,17 +3326,18 @@
       const item=el('div',undefined,'cover-row'),imageBox=el('div'),info=el('div',undefined,'cover-info'),titleLine=el('div',undefined,'review-title-line'),label=el('label','标题'),titleCount=el('span','','review-title-count'),titleInput=el('input'),titleError=el('div','','review-title-error');
       titleInput.type='text';titleInput.className='title-input';titleInput.id='bcr-review-title-'+entries.length;titleInput.value=preservedDrafts[clip.key]??readDraft(snapshot.uid,clip.liveKey)?.titles?.[clip.key]??clip.title;titleInput.placeholder='补充本段主题';titleInput.setAttribute('aria-label','片段标题 '+clip.title);titleInput.setAttribute('aria-describedby',titleInput.id+'-error');label.htmlFor=titleInput.id;titleError.id=titleInput.id+'-error';titleError.setAttribute('role','alert');
       titleLine.append(label,titleCount);const restore=button('恢复自动标题',()=>{titleInput.value=clip.automaticTitle||clip.title;saveTitle();},titleLine,'restore-title');
-      function saveTitle(){
+      function saveTitle(event){
+        if(!event?.isComposing)entry.tagsUI.refreshTitle();
         try{cutDrafts.title(snapshot.uid,clip,titleInput.value===(clip.automaticTitle||clip.title)?null:titleInput.value);}
         catch{queueMessage.textContent='标题草稿保存失败，请先复制标题再刷新';}
         update();
       }
-      titleInput.oninput=saveTitle;titleInput.onblur=()=>{titleInput.value=titleInput.value.trim();saveTitle();};
+      titleInput.oninput=titleInput.oncompositionend=saveTitle;titleInput.onblur=()=>{titleInput.value=titleInput.value.trim();saveTitle();};
       info.append(titleLine,titleInput,titleError,el('small',`${stamp(clip.start)} → ${stamp(clip.end)} · ${duration(clip.end-clip.start)}`));
       const buttons=el('div',undefined,'cover-actions'),status=el('div',clip.manual?'等待读取切片首帧':'等待随机读取关键帧','cover-message');
       const entry={clip:{...clip},previewRecoveryAttempted:false,saveVersion:0,savePending:false,saveError:false,queueState:'pending',restore,imageBox,status,titleInput,titleError,titleCount,choice:{source:'default',url:clip.defaultCover||clip.cover,ts:null},pending:false,needsChoice:true,imageLoaded:false,imageVersion:0,generation:0,manual:false,lastTimestamp:undefined};
       if(clip.manual)entry.first=button('使用首帧',()=>firstFrame(entry,true),buttons);
-      entry.random=button('随机一帧',()=>randomize(entry,true),buttons);entry.refresh=button('按原时间取图',()=>randomize(entry,true,entry.choice.ts),buttons);entry.defaultButton=button('默认封面',()=>useDefault(entry),buttons);entry.retry=button('发布此段',()=>execute(entry.queueState==='unknown'?[]:[entry],entry.queueState==='unknown'),buttons,'retry-publish');entry.retry.hidden=true;entry.edit=button('继续编辑稿件',()=>{const t=ledger.tasks[clip.key];if(!t?.avid)return;close();openManuscriptEditor([{avid:t.avid,title:t.clip.title,state:LABEL[t.state]}]);},buttons);entry.edit.hidden=true;entry.result=el('div','待确认发布','queue-result');entry.tagResult=el('div','','note');info.append(buttons,status,entry.result,entry.tagResult);entry.tagsUI=tagChooser(info,{uid:snapshot.uid,label:clip.title,title:()=>titleInput.value,topic:clip.topic||''},()=>update());item.append(imageBox,info);list.append(item);entries.push(entry);showImage(entry);
+      entry.random=button('随机一帧',()=>randomize(entry,true),buttons);entry.refresh=button('按原时间取图',()=>randomize(entry,true,entry.choice.ts),buttons);entry.defaultButton=button('默认封面',()=>useDefault(entry),buttons);entry.retry=button('发布此段',()=>execute(entry.queueState==='unknown'?[]:[entry],entry.queueState==='unknown'),buttons,'retry-publish');entry.retry.hidden=true;entry.edit=button('继续编辑稿件',()=>{const t=ledger.tasks[clip.key];if(!t?.avid)return;close();openManuscriptEditor([{avid:t.avid,title:t.clip.title,state:LABEL[t.state]}]);},buttons);entry.edit.hidden=true;entry.result=el('div','待确认发布','queue-result');entry.tagResult=el('div','','note');info.append(buttons,status,entry.result,entry.tagResult);entry.tagsUI=tagChooser(info,{uid:snapshot.uid,label:clip.title,title:()=>titleInput.value},()=>update());item.append(imageBox,info);list.append(item);entries.push(entry);showImage(entry);
     }
     body.append(el('p','已选标签会随任务保存。取得稿件ID后补写；如仍在处理，请刷新投稿状态，再点“补写已确认标签”。此操作不会重新投稿视频。','note'));
     dialog.append(body);dialog.oncancel=event=>{event.preventDefault();close();};reviewLayer=el('div');reviewLayer.id='bcr-review';const modalRoot=reviewLayer.attachShadow({mode:'open'}),tagStyle=el('style');tagStyle.textContent='.tag-suggestions{background:#edf5fa;border-radius:6px;padding:8px;margin-top:8px}.tag-suggestions label{display:inline-flex;gap:4px;margin:4px 10px 4px 0}.tag-suggestions input[type=checkbox]{width:auto;margin:0}.tag-suggestions small{display:block}.tag-suggestions button{font-size:11px;padding:4px 6px}';modalRoot.append(root.querySelector('style').cloneNode(true),tagStyle,dialog);document.body.append(reviewLayer);dialog.showModal();
