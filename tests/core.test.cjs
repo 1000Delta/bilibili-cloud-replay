@@ -809,3 +809,13 @@ test('manual first frame uses exact start, uploads the confirmed bytes only and 
  f.engine.endReview(review);
  assert.throws(()=>f.engine.saveCoverChoice(key,choice),/首帧/);
 });
+
+test('saved timing drives actual publication cooldown and rate-limit delay',async()=>{
+ for(const [code,seconds] of [[0,42],[4001,77]]){
+  const f=fixture({onRequest:async route=>route==='publish'&&code?{http:200,json:{code,message:'操作太快'}}:undefined});
+  f.e.timing=key=>({publish:42,cooldown:77})[key];
+  const p=await f.engine.scan(),submit=f.engine.publish([p.clips[0].key],p.token);
+  if(code)await assert.rejects(submit,/4001/);else await submit;
+  assert.equal(f.store['123'].nextSubmitAt,f.e.now()+seconds);
+ }
+});

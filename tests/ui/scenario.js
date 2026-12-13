@@ -2,8 +2,15 @@
     const results=[],check=(condition,name)=>{if(!condition)throw new Error(name);results.push(name);};
     const tick=()=>new Promise(r=>setTimeout(r,0));
     const wait=async()=>{for(let i=0;i<80&&active;i++)await tick();check(!active,'async UI operation finished');};
-    mount();uid='123';let posts=0,detailReads=0,detailFailure=false;
-    const remote={archive:{aid:1,mid:123,title:'标题【候选】',tag:'已有',desc:'简介',cover:'//i0.hdslb.com/bfs/archive/mock.jpg',tid:1,copyright:1,human_type2:{id:1008,name:'合成分区'},recreate:{switch:-1}},videos:[{filename:'mock',title:'part',cid:11}],subtitle:{allow:false,lan:''}};
+    mount();uid='123';
+    setTab('settings');
+    const cfg=root.querySelector('.settings-view'),control=k=>cfg.querySelector('[data-delay='+k+']'),cfgBtn=t=>[...cfg.querySelectorAll('button')].find(b=>b.textContent===t);
+    check(!cfg.hidden&&control('publish').value==='30','settings panel opens with defaults');
+    control('publish').value='45';control('request').value='321';cfg.querySelector('select').value='extension-http';cfgBtn('保存设置').click();
+    check(env.interval()===321&&env.timing('publish')===45&&env.transport()==='extension-http','settings update shared transport and intervals');
+    control('publish').value='';cfgBtn('保存设置').click();check(env.timing('publish')===45,'invalid interval is not saved');
+    cfgBtn('恢复默认').click();cfgBtn('保存设置').click();setTab('plan');let posts=0,detailReads=0,detailFailure=false;
+    const remote={archive:{aid:1,mid:123,state:-1,title:'标题【候选】',tag:'已有',desc:'简介',cover:'//i0.hdslb.com/bfs/archive/mock.jpg',tid:1,copyright:1,human_type2:{id:1008,name:'合成分区'},recreate:{switch:-1}},videos:[{filename:'mock',title:'part',cid:11}],subtitle:{allow:false,lan:''}};
     const second=structuredClone(remote);second.archive.aid=2;const remotes={'1':remote,'2':second};
     env.sleep=async()=>{};env.csrf=()=> 'a'.repeat(32);env.lock=async(_,fn)=>fn();env.read=async()=>structuredClone(window.testLedger||{version:1,tasks:{}});env.write=async(_,data)=>{window.testLedger=structuredClone(data);};
     env.request=async(url,p,method)=>{let data;if(url===ROUTES.nav)data={isLogin:true,mid:123};else if(url===ROUTES.manuscript){detailReads++;if(detailFailure)return {http:200,json:{code:-404,message:'合成读取失败'}};data=structuredClone(remotes[p.aid]);}else if(url===ROUTES.editManuscript){check(p.new_web_edit===1&&p.human_type2===1008&&p.recreate===-1&&p.subtitle.open===0,'UI save sends normalized web edit schema');posts++;Object.assign(remotes[p.aid].archive,manuscriptFields({archive:p}));data={};}else throw new Error('Blocked unexpected request');return {http:200,json:{code:0,data}};};
@@ -19,7 +26,8 @@
     check(btn('确认保存预览中的修改').disabled&&!ui().querySelector('.edit-diff'),'invalid draft clears old preview and blocks saving');
     title.value='更新【候选】';title.dispatchEvent(new Event('input'));await tick();
     check(manuscriptEditor.plans.size===1&&!btn('生成修改前后预览'),'valid edits restore a single live preview without a manual button');
-    btn('确认保存预览中的修改').click();await wait();check(posts===1&&remote.archive.title==='更新【候选】','confirmed UI saves target once');check(ui().textContent.includes('已回读确认'),'per-item readback result visible');btn('确认保存预览中的修改').click();await wait();check(posts===1,'repeat save is idempotent');
+    btn('确认保存预览中的修改').click();await wait();check(posts===1&&remote.archive.title==='更新【候选】','confirmed UI saves target once');check(ui().textContent.includes('提交成功')&&ui().textContent.includes('审核状态 · 审核中'),'submission and review displayed separately');
+    remote.archive.state=0;btn('刷新审核状态').click();await wait();check(ui().textContent.includes('审核状态 · 已通过')&&posts===1,'refresh only reads review status');remote.archive.state=-1;btn('确认保存预览中的修改').click();await wait();check(posts===1,'repeat save is idempotent');
     btn('关闭').click();
     openManuscriptEditor([{avid:'1',title:'原有标签测试',state:'已投稿'}]);await wait();
     const originalBox=ui().querySelector('[aria-label="稿件标签 · av1"]');
@@ -64,7 +72,7 @@
     env.request=async(url,p,method)=>{
       if(url===ROUTES.videoShots)return {http:200,json:{code:0,data:{img_x_len:2,img_y_len:2,img_x_size:160,img_y_size:90,image:['https://i0.hdslb.com/bfs/videoshot/synthetic.jpg'],index:[0,30,60,90]}}};
       if(url===ROUTES.upload){uploads++;return {http:200,json:{code:0,data:{location:'http://i0.hdslb.com/bfs/live/media-synthetic.jpg'}}};}
-      if(url===ROUTES.publish){publishCalls++;lastPublish={...p};remote.archive.title=p.av_title;return {http:200,json:{code:0,data:{video_slice_id:99}}};}
+      if(url===ROUTES.publish){publishCalls++;lastPublish={...p};remote.archive.title=p.av_title;remote.archive.tag='直播切片';remote.archive.state=-9;return {http:200,json:{code:0,data:{video_slice_id:99}}};}
       if(url===ROUTES.published)return {http:200,json:{code:0,data:{list:publishedMedia,total:publishedMedia.length}}};
       const result=await originalRequest(url,p,method);if(url===ROUTES.editManuscript)remote.archive.cover=p.cover;return result;
     };
@@ -151,8 +159,17 @@
     const approved=ledger.tasks[mediaMade.clips[0].key].approvedTags;
     check(publishCalls===1&&lastPublish.tag===undefined&&approved.length===4&&[retainedLabel,'合成探险','合成','探险'].every(tag=>approved.includes(tag)),'publication preserves both selected representations and excludes all discarded tags');
     check(reviewUI().textContent.includes('等待稿件ID'),'publication displays deferred tag state while archive is processing');
-    publishedMedia=[{slice_id:99,avid:1,av_status:2,av_title:lastPublish.av_title,start_tm:stamp(mediaStart),end_tm:stamp(mediaStart+300)}];mediaReviewButton('刷新投稿状态').click();await waitMedia();mediaReviewButton('补写已确认标签').click();await waitMedia();
-    check(publishCalls===1&&ledger.tasks[mediaMade.clips[0].key].tagUpdate.state==='verified'&&remote.archive.tag.split(',').includes(retainedLabel),'deferred labels merge after archive ID appears without republishing');mediaReviewButton('关闭窗口').click();engine.randomCover=originalRandom;env.request=originalRequest;env.readImage=originalImage;env.cropImage=originalCrop;
+    publishedMedia=[{slice_id:99,avid:1,av_status:2,av_title:lastPublish.av_title,start_tm:stamp(mediaStart),end_tm:stamp(mediaStart+300)}];
+    const runTagTimer=async()=>{
+      clearTimeout(tagTimer);tagTimer=null;
+      const real=window.setTimeout;let callback;
+      try{window.setTimeout=fn=>{callback=fn;return 1;};scheduleTags();}finally{window.setTimeout=real;}
+      await callback();
+    };
+    await runTagTimer();check(ledger.tasks[mediaMade.clips[0].key].tagUpdate.state==='pending'&&remote.archive.tag==='直播切片','automatic queue waits for review');
+    mediaReviewButton('关闭窗口').click();remote.archive.state=-1;await runTagTimer();
+    check(!tagTimer,'tag queue stops after confirmation');
+    check(publishCalls===1&&ledger.tasks[mediaMade.clips[0].key].tagUpdate.state==='verified'&&remote.archive.tag.split(',').includes(retainedLabel),'deferred labels merge after archive ID appears without republishing');engine.randomCover=originalRandom;env.request=originalRequest;env.readImage=originalImage;env.cropImage=originalCrop;
     const manuscriptPosts=posts;
     const start=1792760794,liveKey='900000000000001002',end=start+600,session={liveKey,start,end,topic:'测试场次',ranges:[[start,end]]};
     const made=makeClips({live_key:liveKey,start_time:start,end_time:end,live_info:{title:'测试场次',cover:'https://i0.hdslb.com/bfs/live/mock.jpg'}},{list:[{start_time:start,end_time:end}]});

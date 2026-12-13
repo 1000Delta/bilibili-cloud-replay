@@ -1,7 +1,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),C=require('../bilibili-cloud-replay.user.js');
 const clone=structuredClone,jpeg=()=>new Blob([new Uint8Array([255,216,255,217])],{type:'image/jpeg'});
 function fixture(options={}){
- const remote={archive:{aid:1,mid:123,title:'合成游戏 2026-01-01 01 初见首领',tag:'原有标签',desc:'简介',cover:'https://i0.hdslb.com/bfs/archive/original.jpg',tid:1,copyright:1},videos:[{cid:11,filename:'synthetic-part',title:'',desc:'',duration:100}]};
+ const remote={archive:{aid:1,mid:123,state:-1,title:'合成游戏 2026-01-01 01 初见首领',tag:'原有标签',desc:'简介',cover:'https://i0.hdslb.com/bfs/archive/original.jpg',tid:1,copyright:1},videos:[{cid:11,filename:'synthetic-part',title:'',desc:'',duration:100}]};
  let ledger={version:1,tasks:{}},uid='123';const calls=[];
  const env={now:()=>1000,random:()=>.25,interval:()=>0,sleep:async()=>{},csrf:()=> 'a'.repeat(32),lock:async(_,fn)=>fn(),read:async()=>clone(ledger),write:async(_,book)=>{ledger=clone(book);},readImage:async()=>jpeg(),cropImage:async(blob,rect)=>{assert.equal(rect.width,160);return jpeg();}};
  env.request=async(url,p,method)=>{const route=Object.keys(C.ROUTES).find(k=>C.ROUTES[k]===url);calls.push({route,params:clone(p),method});
@@ -149,7 +149,7 @@ test('current title supersedes a stale topic, even for long titles and cleared i
  assert.deepEqual(tags('合成音游 仮想メロディー MASTER FC SSS+'),['合成音游','仮想メロディー','MASTER','FC','SSS+','直播回放','直播切片']);
 });
 
-test('batch end resolves only approved slice IDs in one page and never retries archived work',async()=>{
+test('background check resolves only approved slice IDs in one page and never retries archived work',async()=>{
  const f=fixture(),book=f.ledger(),queries=[];
  const pending={state:'accepted',approvedTags:['补充标签'],tagUpdate:{state:'pending'}};
  book.tasks={clip:{...pending,sliceId:'51'},other:{...pending,sliceId:'52'},missing:{...pending,sliceId:'53'},failed:{...pending,sliceId:'54'}};
@@ -157,6 +157,7 @@ test('batch end resolves only approved slice IDs in one page and never retries a
    {slice_id:52,avid:2,av_status:2},{slice_id:51,avid:1,av_status:2},
    {slice_id:53,avid:0,av_status:1},{slice_id:54,avid:4,av_status:3}
  ]};};
+ for(const t of Object.values(book.tasks))t.tagUpdate={...t.tagUpdate,autoSlice:t.sliceId};
  const keys=['clip','missing','failed'];
  await f.editor.finishPublicationTags(keys,()=>true);assert.equal(queries.length,0);
  const results=await f.editor.finishPublicationTags(keys);
@@ -166,4 +167,36 @@ test('batch end resolves only approved slice IDs in one page and never retries a
  for(const k of ['other','missing','failed'])assert.equal(f.ledger().tasks[k].avid,undefined);
  await f.editor.finishPublicationTags(['clip']);
  assert.equal(queries.length,1);assert.equal(f.edits().length,1);
+});
+
+test('pending tag queue resumes after pagination and waits for archive review',async()=>{
+ const f=fixture(),pages=[];
+ f.ledger().tasks.clip={sliceId:'11',state:'accepted',approvedTags:['补充标签'],tagUpdate:{state:'pending'}};
+ const tick=()=>f.editor.finishPublicationTags(['clip']);
+ f.engine.listPage=async(_,page)=>{pages.push(page);return {total:21,rows:page===1?[]:[{slice_id:11,avid:1,av_status:1}]};};
+ await tick();assert.deepEqual(pages,[]);
+ f.ledger().tasks.clip.tagUpdate.autoSlice='11';
+ for(const state of [-30,-9,undefined,null,-15]){f.remote.archive.state=state;await tick();assert.equal(f.edits().length,0);}
+ assert.deepEqual(pages,[1,2]);
+ f.remote.archive.state=-1;
+ await new C.ManuscriptEditor(f.engine).finishPublicationTags(['clip']);
+ await tick();assert.equal(f.edits().length,1);assert.equal(f.remote.archive.tag,'原有标签,补充标签');
+ assert.equal(C.autoTagTask(f.ledger().tasks.clip),false);
+});
+test('passed archive accepts tags once, ambiguous response stays read only',async()=>{
+ const f=fixture({timeout:true,noApply:true});f.remote.archive.state=0;
+ f.ledger().tasks.clip={avid:'1',sliceId:'11',state:'posted',approvedTags:['标签'],tagUpdate:{state:'pending',autoSlice:'11'}};
+ for(let i=0;i<3;i++)await f.editor.finishPublicationTags(['clip']);
+ assert.equal(f.edits().length,1);assert.equal(f.ledger().tasks.clip.tagUpdate.state,'unknown');
+});
+test('timing defaults and invalid values',()=>{
+ assert.equal(C.timingValue('publish'),30);assert.equal(C.timingValue('request',0),0);
+ for(const n of ['',0,1.5,3601])assert.throws(()=>C.timingValue('publish',n));
+});
+
+test('over-limit automatic merge does not discard existing tags',async()=>{
+ const f=fixture();f.remote.archive.tag='1,2,3,4,5,6,7,8,9,10';
+ f.ledger().tasks.clip={avid:'1',sliceId:'11',state:'posted',approvedTags:['标签'],tagUpdate:{state:'pending',autoSlice:'11'}};
+ await f.editor.finishPublicationTags(['clip']);
+ assert.equal(f.edits().length,0);assert.equal(f.ledger().tasks.clip.tagUpdate.state,'failed');
 });
