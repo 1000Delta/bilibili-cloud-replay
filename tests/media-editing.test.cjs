@@ -148,3 +148,22 @@ test('current title supersedes a stale topic, even for long titles and cleared i
  assert.deepEqual(tags(''),['直播回放','直播切片']);
  assert.deepEqual(tags('合成音游 仮想メロディー MASTER FC SSS+'),['合成音游','仮想メロディー','MASTER','FC','SSS+','直播回放','直播切片']);
 });
+
+test('batch end resolves only approved slice IDs in one page and never retries archived work',async()=>{
+ const f=fixture(),book=f.ledger(),queries=[];
+ const pending={state:'accepted',approvedTags:['补充标签'],tagUpdate:{state:'pending'}};
+ book.tasks={clip:{...pending,sliceId:'51'},other:{...pending,sliceId:'52'},missing:{...pending,sliceId:'53'},failed:{...pending,sliceId:'54'}};
+ f.engine.listPage=async(...args)=>{queries.push(args);return {rows:[
+   {slice_id:52,avid:2,av_status:2},{slice_id:51,avid:1,av_status:2},
+   {slice_id:53,avid:0,av_status:1},{slice_id:54,avid:4,av_status:3}
+ ]};};
+ const keys=['clip','missing','failed'];
+ await f.editor.finishPublicationTags(keys,()=>true);assert.equal(queries.length,0);
+ const results=await f.editor.finishPublicationTags(keys);
+ assert.deepEqual(queries,[['published',1,20]]);
+ assert.deepEqual(results.map(x=>x.state),['verified']);
+ assert.equal(f.remote.archive.tag,'原有标签,补充标签');
+ for(const k of ['other','missing','failed'])assert.equal(f.ledger().tasks[k].avid,undefined);
+ await f.editor.finishPublicationTags(['clip']);
+ assert.equal(queries.length,1);assert.equal(f.edits().length,1);
+});

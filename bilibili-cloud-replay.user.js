@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.15.6
+// @version      0.15.7
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -1433,6 +1433,32 @@
       const result=await this.engine.call('upload',{file:choice.file,bucket:'live',csrf:this.env.csrf()},'POST'),url=publishCoverURL(result?.location);
       ledger.editCoverUploads||={};ledger.editCoverUploads[key]=url;await this.engine.write(uid,ledger);return url;
     }
+    async finishPublicationTags(keys,shouldStop=()=>false){
+      const uid=this.engine.scannedAccount(),book=await this.engine.load(uid);
+      // Only follow this batch's accepted slice IDs. Never infer a write target from a title or overlap.
+      const waiting=new Map();
+      for(const key of keys){
+        const t=book.tasks[key];
+        if(t?.state==='accepted'&&!t.avid&&t.sliceId&&t.approvedTags?.length&&t.tagUpdate?.state==='pending')
+          waiting.set(t.sliceId,key);
+      }
+      if(!waiting.size||shouldStop())return [];
+      const {rows}=await this.engine.listPage('published',1,Math.min(100,Math.max(20,waiting.size)));
+      if(shouldStop())return [];
+      const ready=[];
+      await this.env.lock(uid,async()=>{
+        assert(this.engine.scannedAccount()===uid,'账号已改变，停止补写');
+        const current=await this.engine.load(uid);
+        for(const row of rows){
+          const id=rowID(row),key=waiting.get(id),t=current.tasks[key];
+          if(!key||!t||t.sliceId!==id||t.avid||t.state!=='accepted'||t.tagUpdate?.state!=='pending')continue;
+          if(![1,2].includes(Number(row.av_status))||!/^([1-9]\d*)$/.test(String(row.avid||'')))continue;
+          t.avid=String(row.avid);ready.push(key);
+        }
+        if(ready.length)await this.engine.write(uid,current);
+      });
+      return ready.length&&!shouldStop()?this.applyPublicationTags(ready,{shouldStop}):[];
+    }
     async applyPublicationTags(keys,{shouldStop=()=>false}={}){
       const uid=this.engine.scannedAccount(),book=await this.engine.load(uid),results=[];
       for(const key of [...new Set(keys)]){
@@ -2467,7 +2493,7 @@
   async function run(fn,label) {
     if(active)return;active=true;renderBusy();if(label)addLog(label);
     try{await fn();}catch(e){message(e.message,true);addLog(e.message,'error');showProgress({stage:'error',text:'操作未完成，请查看提示'});}
-    finally{active=false;renderBusy();root.querySelector('.progress-box').classList.add('idle');queueInline();}
+    finally{active=false;if(tab==='tasks')renderTasks();renderBusy();root.querySelector('.progress-box').classList.add('idle');queueInline();}
   }
   async function scan(force=false,accountTicket) {
     const context=currentScanContext();assert(context,'尚未识别当前分页，请等待列表加载，或切换一次页码后重试。');
@@ -2538,7 +2564,10 @@
     button('补写已确认标签',()=>run(()=>applySavedTags(tagKeys),'处理已确认的投稿标签'),area).disabled=active||invalid||!tagKeys.length;
     const tasks=Object.values(ledger.tasks).filter(t=>t.clip&&Number(t.attempts)>0).sort((a,b)=>(b.updated||0)-(a.updated||0));
     if(!tasks.length){area.append(el('div','本地暂无提交任务。服务器已有内容会在回放计划中拦下。','empty'));return;}
-    for(const t of tasks){const card=el('div',undefined,'task');card.append(el('strong',t.clip.title),publicationBadge(LABEL[t.state]||t.state,t.publications||[],statusTone(t.state)),el('small',`${stamp(t.clip.start)} → ${stamp(t.clip.end)}`));if(t.message)card.append(el('p',t.message,'note'));if(t.approvedTags?.length)card.append(el('p',tagUpdateText(t),'note'));if(t.avid)button('继续编辑稿件',()=>openManuscriptEditor([{avid:t.avid,title:t.clip.title,state:LABEL[t.state]}]),card);if(t.avid)link('查看视频（转码审核后可播放）','https://www.bilibili.com/video/av'+encodeURIComponent(t.avid),card);link('创作中心','https://member.bilibili.com/platform/upload-manager/article',card);if(['rejected','remote_failed','duplicate'].includes(t.state))button('重置为待投稿',()=>run(()=>resetFailed([t.clip.key]),'按初始检查及本地记录重置失败任务。'),card,'reset-task').disabled=active||invalid;area.append(card);}
+    for(const t of tasks){const card=el('div',undefined,'task');card.append(el('strong',t.clip.title),publicationBadge(LABEL[t.state]||t.state,t.publications||[],statusTone(t.state)),el('small',`${stamp(t.clip.start)} → ${stamp(t.clip.end)}`));if(t.message)card.append(el('p',t.message,'note'));if(t.approvedTags?.length)card.append(el('p',tagUpdateText(t),'note'));if(t.avid&&t.approvedTags?.length&&t.tagUpdate?.state!=='verified'&&['accepted','processing','posted'].includes(t.state)){
+        button('补写本稿标签',()=>run(()=>applySavedTags([t.clip.key]),'核对本稿标签'),card).disabled=active||invalid;
+      }
+      if(t.avid)button('继续编辑稿件',()=>openManuscriptEditor([{avid:t.avid,title:t.clip.title,state:LABEL[t.state]}]),card);if(t.avid)link('查看视频（转码审核后可播放）','https://www.bilibili.com/video/av'+encodeURIComponent(t.avid),card);link('创作中心','https://member.bilibili.com/platform/upload-manager/article',card);if(['rejected','remote_failed','duplicate'].includes(t.state))button('重置为待投稿',()=>run(()=>resetFailed([t.clip.key]),'按初始检查及本地记录重置失败任务。'),card,'reset-task').disabled=active||invalid;area.append(card);}
   }
   function renderLogs(){if(!root)return;const area=root.querySelector('.log-lines');if(!area)return;area.replaceChildren();if(!logs.length)area.append(el('p','尚无操作记录。','muted'));for(const log of logs.slice().reverse())area.append(el('div',`${log.at}  ${log.text}`,'log '+log.level));}
   function render(){if(!root)return;renderPlan();renderStats();renderTasks();renderLogs();setTab(tab);}
@@ -3220,6 +3249,7 @@
     async function execute(targets,checkOnly=false){
       if(closed||running||active||invalid||plan!==snapshot||!inRoute())return;
       const checked=update();if(!checkOnly&&(!targets.length||targets.some(e=>e.pending||e.savePending||e.saveError||e.needsChoice||!e.imageLoaded||checked.errors[e.clip.key])))return;
+      const submitted=[];
       const frozen=targets.map(entry=>({entry,title:checked.titles[entry.clip.key],cover:{...entry.choice},tags:entry.tagsUI.values()}));
       running=true;stopRequested=false;started=started||!checkOnly;batchActive=!checkOnly;active=true;renderBusy();update();
       try{
@@ -3231,6 +3261,7 @@
             if(['rejected','remote_failed'].includes(taskState(entry)))await engine.allowRetry([entry.clip.key]);
             if(stopRequested||closed||!inRoute())break;
             await engine.publish([entry.clip.key],snapshot.token,{[entry.clip.key]:cover},{[entry.clip.key]:title},{[entry.clip.key]:tags});
+            if(tags.length&&ledger.tasks[entry.clip.key]?.state==='accepted')submitted.push(entry.clip.key);
             if(ledger.tasks[entry.clip.key]?.avid&&tags.length&&!stopRequested){
               try{await manuscriptEditor.applyPublicationTags([entry.clip.key],{shouldStop:()=>stopRequested||closed||!inRoute()});}catch(error){addLog('标签未完成：'+error.message,'error');}
             }
@@ -3242,8 +3273,15 @@
             entry.result.textContent=error.message+(taskState(entry)==='unknown'?' · 先核对结果，禁止直接重发':' · 已跳过，请手动点击发布此段');entry.result.className='queue-result tone-red';addLog(entry.titleInput.value+'：'+error.message,'error');
           }
         }
+        if(submitted.length&&!stopRequested){
+          queueMessage.textContent='正在核对本批稿件 ID 并补写已确认标签…';
+          try{await manuscriptEditor.finishPublicationTags(submitted,()=>stopRequested||closed||!inRoute());}
+          catch(error){addLog('标签未完成：'+error.message,'error');}
+        }
         const failed=entries.filter(e=>['failed','unknown'].includes(e.queueState)).length,pending=entries.filter(e=>e.queueState==='pending').length;
         queueMessage.textContent=stopRequested?`队列已停止；还有 ${pending} 段未处理。标题和封面已保留。`:`本轮处理结束：${failed} 段失败或待核对，${pending} 段待发布。失败项请逐段点击，窗口将保持打开。`;
+        const outstanding=entries.filter(e=>{const t=ledger.tasks[e.clip.key];return t?.approvedTags?.length&&t.tagUpdate?.state!=='verified'&&['accepted','processing','posted'].includes(t.state);});
+        if(outstanding.length)queueMessage.textContent+=' 还有 '+outstanding.length+' 份标签未确认，稍后请点“刷新投稿状态”，再点“补写已确认标签”。';
       }catch(error){queueMessage.textContent=error.message;addLog(error.message,'error');}
       finally{running=false;active=false;batchActive=false;render();renderBusy();update();}
     }
@@ -3339,7 +3377,7 @@
       if(clip.manual)entry.first=button('使用首帧',()=>firstFrame(entry,true),buttons);
       entry.random=button('随机一帧',()=>randomize(entry,true),buttons);entry.refresh=button('按原时间取图',()=>randomize(entry,true,entry.choice.ts),buttons);entry.defaultButton=button('默认封面',()=>useDefault(entry),buttons);entry.retry=button('发布此段',()=>execute(entry.queueState==='unknown'?[]:[entry],entry.queueState==='unknown'),buttons,'retry-publish');entry.retry.hidden=true;entry.edit=button('继续编辑稿件',()=>{const t=ledger.tasks[clip.key];if(!t?.avid)return;close();openManuscriptEditor([{avid:t.avid,title:t.clip.title,state:LABEL[t.state]}]);},buttons);entry.edit.hidden=true;entry.result=el('div','待确认发布','queue-result');entry.tagResult=el('div','','note');info.append(buttons,status,entry.result,entry.tagResult);entry.tagsUI=tagChooser(info,{uid:snapshot.uid,label:clip.title,title:()=>titleInput.value},()=>update());item.append(imageBox,info);list.append(item);entries.push(entry);showImage(entry);
     }
-    body.append(el('p','已选标签会随任务保存。取得稿件ID后补写；如仍在处理，请刷新投稿状态，再点“补写已确认标签”。此操作不会重新投稿视频。','note'));
+    body.append(el('p','已选标签会随任务保存。本批结束时会查一次最新投稿并补写；如仍在处理，请刷新投稿状态，再点“补写已确认标签”。此操作不会重新投稿视频。','note'));
     dialog.append(body);dialog.oncancel=event=>{event.preventDefault();close();};reviewLayer=el('div');reviewLayer.id='bcr-review';const modalRoot=reviewLayer.attachShadow({mode:'open'}),tagStyle=el('style');tagStyle.textContent='.tag-suggestions{background:#edf5fa;border-radius:6px;padding:8px;margin-top:8px}.tag-suggestions label{display:inline-flex;gap:4px;margin:4px 10px 4px 0}.tag-suggestions input[type=checkbox]{width:auto;margin:0}.tag-suggestions small{display:block}.tag-suggestions button{font-size:11px;padding:4px 6px}';modalRoot.append(root.querySelector('style').cloneNode(true),tagStyle,dialog);document.body.append(reviewLayer);dialog.showModal();
     reviewRefreshedCover=(key,choice)=>{const entry=entries.find(e=>e.clip.key===key);if(closed||!entry)return;entry.generation++;entry.choice={...choice};entry.lastTimestamp=choice.ts;entry.previewRecoveryAttempted=true;entry.needsChoice=false;entry.status.classList.remove('error');entry.status.textContent='已按原时间重新取图 · '+stamp(choice.ts)+' 附近';showImage(entry);};
     reviewRefresh=()=>{if(!closed)for(const e of entries)status(e);};
