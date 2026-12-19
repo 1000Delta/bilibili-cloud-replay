@@ -209,3 +209,15 @@ test('manual end moves past a stream break, skips missing seconds and keeps one 
  env.request=async(url,p)=>{assert.equal(url,C.ROUTES.publish);posts.push([p.start_ts,p.end_ts]);return {http:200,json:{code:0,data:{video_slice_id:1}}};};
  await engine.publish(keys,plan.token);assert.deepEqual(posts,[[cut.start,cut.end]]);
 });
+
+test('native global clock includes inter-stream seconds and maps both sides of a break',()=>{
+ const session={start:100,end:3612,ranges:[[102,468],[481,3612]]};
+ for(const [duration,seconds] of [[3497,785],[3498,786]]){
+  const {ranges,padding}=C.nativeTimeline(session,duration);
+  assert.equal(C.nativeTime(ranges,900,false,padding),seconds);
+  assert.equal(C.nativeTime(ranges,seconds,true,padding),900);
+  assert.equal(C.nativeTime(ranges,481,false,padding),366+padding);
+  assert.equal(C.nativeTime(ranges,469,false,padding),null);
+ }
+ for(const duration of [366,3131,NaN,1000])assert.equal(C.nativeTimeline(session,duration),null);
+});

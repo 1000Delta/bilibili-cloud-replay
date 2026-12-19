@@ -299,6 +299,43 @@
     check(input('片段 1 结束时间').value==='00:08:00','gap-spanning draft survives reopen');
     input('片段 1 结束时间').value='00:09:00';input('片段 1 结束时间').dispatchEvent(new Event('change'));
     check(input('片段 1 结束时间').value==='00:09:00','typed endpoint after gap accepted');
+    // Simulate the native child handshake without navigating to any remote page.
+    const srcDescriptor=Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype,'src');
+    Object.defineProperty(HTMLIFrameElement.prototype,'src',{configurable:true,set(value){this.dataset.testSrc=value;}});
+    try{
+      const axis=t().querySelector('.cut-axis'),bounds=axis.getBoundingClientRect();
+      const clickAt=f=>axis.dispatchEvent(new MouseEvent('click',{clientX:bounds.left+f*bounds.width}));
+      const child=()=>t().querySelector('iframe');
+      const reply=(type,data)=>{
+        const frame=child(),id=new URL(frame.dataset.testSrc).hash.split('=')[1];
+        window.dispatchEvent(new MessageEvent('message',{origin:LIVE_ORIGIN,source:frame.contentWindow,data:{type,id,...data}}));
+      };
+      clickAt(.8);
+      let request;
+      child().contentWindow.postMessage=m=>{request=m;};
+      reply('ready',{duration:596});
+      check(request.type==='seek'&&Math.abs(request.time-476)<=1,'native seek accounts for inter-stream padding');
+      reply('state',{time:request.time,seq:request.seq,paused:false});
+      check(child().style.visibility==='visible'&&input('回放播放器').value==='native','native playback visible after confirmed seek');
+      const firstFrame=child();clickAt(.2);
+      check(child()===firstFrame&&request.seq===2&&Math.abs(request.time-118)<=1,'seek back to first stream reuses native player');
+      const edgeClick=new MouseEvent('click');
+      Object.defineProperty(edgeClick,'clientX',{value:bounds.left+371/600*bounds.width});
+      axis.dispatchEvent(edgeClick);
+      check(request.time>367&&request.time<368,'first second of next stream clears native inclusive end');
+      const bar=document.createElement('div');
+      bar.innerHTML='<span class="time-info">00:06:06 / 00:58:18</span><div class="progress-bar" style="width:711px"></div>';
+      document.body.append(bar);
+      const clock=nativeClock(bar);let target;
+      bar.querySelector('.progress-bar').onclick=e=>{
+        const rect=e.currentTarget.getBoundingClientRect();
+        target=(e.clientX-rect.left)/rect.width*clock.duration;
+      };
+      seekNativeBar(bar,2500,clock.duration);
+      check(clock.time===366&&clock.duration===3498&&Math.abs(target-2500)<.001,'native control seeks with full precision beyond first stream');
+      bar.remove();
+      tb('关闭播放').click();
+    }finally{Object.defineProperty(HTMLIFrameElement.prototype,'src',srcDescriptor);}
     tb('取消调整').click();GM_setValue('cut-drafts-v1-123','{}');
     streamReads=0; // Count reads for the new timeline independently of review cover extraction.
     const longEnd=start+CHUNK*2+600,longSession={...session,end:longEnd,ranges:[[start,longEnd]]},longMade=makeClips({live_key:liveKey,start_time:start,end_time:longEnd,live_info:{title:'满长片段',cover:'https://i0.hdslb.com/bfs/live/mock.jpg'}},{list:[{start_time:start,end_time:longEnd}]});
