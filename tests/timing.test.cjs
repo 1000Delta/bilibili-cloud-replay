@@ -221,3 +221,33 @@ test('native global clock includes inter-stream seconds and maps both sides of a
  }
  for(const duration of [366,3131,NaN,1000])assert.equal(C.nativeTimeline(session,duration),null);
 });
+
+test('identical ranges in independent groups retain unique IDs, serial titles and separate post records',async()=>{
+ const f=fixture(),{session,engine,env}=f,requests=[];
+ const a={...f.draft[0],groupId:'a',groupName:'甲'},b={...a,groupId:'b',groupName:'乙'};
+ await assert.rejects(engine.planHighlights('original',[f.key],session.liveKey,[a,a],false),/甲.*不能重叠/);
+ const {plan,keys}=await engine.planHighlights('original',[f.key],session.liveKey,[a,b],true);
+ const clips=keys.map(k=>plan.clips.find(c=>c.key===k));
+ assert.deepEqual(clips.map(c=>c.groupId),['a','b','default']);
+ assert.equal(new Set(keys).size,3);assert.equal(new Set(clips.map(c=>c.title)).size,3);
+ assert.equal(C.reviewGroups(clips).get(session.liveKey).size,3);
+ env.csrf=()=> 'a'.repeat(32);
+ env.request=async(url,p)=>{assert.equal(url,C.ROUTES.publish);requests.push(p.av_title);return {http:200,json:{code:0,data:{video_slice_id:requests.length}}};};
+ await engine.publish(keys,plan.token);
+ assert.deepEqual(requests,clips.map(c=>c.title));
+ assert.deepEqual(keys.map(k=>f.store.tasks[k].sliceId),['1','2','3']);
+});
+test('group draft titles and completion are scoped to a single group',()=>{
+ let raw='{}';const store=C.createCutDrafts(()=>raw,(_,v)=>raw=v,()=>100);
+ const cuts=['a','b'].map(groupId=>({groupId,groupName:groupId,topic:'同主题',start:1,end:10,highlightPrefix:false}));
+ const [a,b]=cuts.map(c=>C.manualKey('42',c));
+ store.save('u','42',cuts,false,false);
+ for(const key of [a,b])store.title('u',{key,liveKey:'42'},key);
+ store.prune('u',{[a]:{state:'accepted'}});
+ const d=store.get('u','42');assert.deepEqual(d.cuts.map(c=>c.groupId),['b']);assert.deepEqual(d.titles,{[b]:b});
+ assert.equal(C.manualKey('42',{start:1,end:10}),'manual:42:1:10');
+});
+test('review hierarchy partitions videos by replay even when group IDs repeat',()=>{
+ const groups=C.reviewGroups([{liveKey:'1',start:1,end:2},{liveKey:'1',start:2,end:3},{liveKey:'2',start:1,end:2}]);
+ assert.deepEqual([...groups.values()].map(g=>g.size),[2,1]);
+});
