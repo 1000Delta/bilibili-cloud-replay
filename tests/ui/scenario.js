@@ -284,6 +284,22 @@
     tb('重置本次调整').click();check(t().querySelectorAll('.segment').length===1,'reset returns to full range');
     GM_setValue('cut-drafts-v1-123','{}');
     tb('取消调整').click();chosen.clear();
+    const gapSession={...session,ranges:[[start+2,start+368],[start+371,end]]};
+    const parts=gapSession.ranges.map(([a,b],i)=>({...made.clips[0],key:'gap'+i,start:a,end:b}));
+    engine.snapshot={uid:'123',created:env.now(),token:'gap',clips:parts,sessions:[gapSession],published:[]};
+    const openGap=()=>timingEditor(engine.snapshot,liveKey,['gap0','gap1'],()=>{});
+    openGap();tb('跨缺口合并下一段').click();
+    check(t().querySelectorAll('.segment').length===1&&input('片段 1 结束时间').value==='00:10:00','merge default segments across recording gap');
+    tb('重置本次调整').click();[...t().querySelectorAll('.segment')][1].querySelectorAll('button')[1].click();
+    check(input('片段 1 结束时间').value==='00:06:08','single remaining segment at recording break');
+    handle=t().querySelector('.boundary[data-field=end]');rect=t().querySelector('.cut-axis').getBoundingClientRect();
+    for(const type of ['pointerdown','pointermove','pointerup'])handle.dispatchEvent(new PointerEvent(type,{pointerId:79,button:0,clientX:rect.left+rect.width*.8}));
+    check(input('片段 1 结束时间').value==='00:08:00'&&t().textContent.includes('跨录像缺口 00:00:03'),'end drag passes 06:08 and shows gap');
+    tb('取消调整').click();openGap();
+    check(input('片段 1 结束时间').value==='00:08:00','gap-spanning draft survives reopen');
+    input('片段 1 结束时间').value='00:09:00';input('片段 1 结束时间').dispatchEvent(new Event('change'));
+    check(input('片段 1 结束时间').value==='00:09:00','typed endpoint after gap accepted');
+    tb('取消调整').click();GM_setValue('cut-drafts-v1-123','{}');
     streamReads=0; // Count reads for the new timeline independently of review cover extraction.
     const longEnd=start+CHUNK*2+600,longSession={...session,end:longEnd,ranges:[[start,longEnd]]},longMade=makeClips({live_key:liveKey,start_time:start,end_time:longEnd,live_info:{title:'满长片段',cover:'https://i0.hdslb.com/bfs/live/mock.jpg'}},{list:[{start_time:start,end_time:longEnd}]});
     engine.snapshot={uid:'123',created:env.now(),token:'full-length',clips:longMade.clips,sessions:[longSession],published:[]};timingEditor(engine.snapshot,liveKey,longMade.clips.map(c=>c.key),()=>{});

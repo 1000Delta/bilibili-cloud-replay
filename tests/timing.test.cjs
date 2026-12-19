@@ -190,3 +190,22 @@ test('native player starts audible without overriding an existing positive volum
    assert.equal(video.defaultMuted,false);assert.equal(video.volume,volume||0.5);
  }
 });
+
+test('manual end moves past a stream break, skips missing seconds and keeps one publish request',async()=>{
+ const f=fixture(),{session,engine,env}=f,{start,end,liveKey}=session;
+ session.ranges=[[start+2,start+368],[start+371,end]];
+ const ranges=session.ranges;
+ assert.equal(C.snapEdge(ranges,start+369,'end',false,start+3,end,1),start+372);
+ assert.equal(C.snapEdge(ranges,start+370,'start',false,start+2,end-1,-1),start+367);
+ const template=engine.snapshot.clips[0];
+ engine.snapshot.clips=ranges.map(([start,end],i)=>({...template,key:'part'+i,start,end}));
+ const cut={start:start+2,end:start+800,topic:'跨段测试'};
+ const planFor=c=>engine.planHighlights('original',['part0','part1'],liveKey,[c],false);
+ await assert.rejects(planFor({...cut,end:start+370}),/缺口/);
+ await assert.rejects(planFor({...cut,start:start+368}),/缺口/);
+ const {plan,keys}=await planFor(cut);
+ assert.equal(keys.length,1);assert.equal(plan.clips.find(c=>c.manual).gapSeconds,3);
+ const posts=[];env.csrf=()=> 'a'.repeat(32);
+ env.request=async(url,p)=>{assert.equal(url,C.ROUTES.publish);posts.push([p.start_ts,p.end_ts]);return {http:200,json:{code:0,data:{video_slice_id:1}}};};
+ await engine.publish(keys,plan.token);assert.deepEqual(posts,[[cut.start,cut.end]]);
+});
