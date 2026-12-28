@@ -1,6 +1,13 @@
 {
   "passed": true,
   "checks": [
+    "template preview counts without saving",
+    "worker templates apply per title and account",
+    "saved template restored on next draft",
+    "latest title wins when matching overlaps",
+    "saving disabled rule leaves drafts untouched",
+    "disabled library restores ordinary suggestions",
+    "slow regex worker terminated",
     "settings panel opens with defaults",
     "settings update shared transport and intervals",
     "invalid interval is not saved",

@@ -2,6 +2,40 @@
     const results=[],check=(condition,name)=>{if(!condition)throw new Error(name);results.push(name);};
     const tick=()=>new Promise(r=>setTimeout(r,0));
     const wait=async()=>{for(let i=0;i<80&&active;i++)await tick();check(!active,'async UI operation finished');};
+    {
+      const host=el('div');document.body.append(host);
+      const area=host.attachShadow({mode:'open'}),source={uid:'demo',label:'示例',title:()=>'【节奏光剑】Demo Song 96% FC'};
+      const first=tagChooser(area,source,()=>{}),second=tagChooser(area,{...source,title:()=>'其他标题'},()=>{});
+      const click=t=>[...(area.querySelector('.template-dialog[open]')||area).querySelectorAll('button')].find(b=>b.textContent===t).click();
+      const until=async f=>{for(let i=0;i<250&&!f();i++)await new Promise(r=>setTimeout(r,10));};
+      click('正则模板词库');click('批量预览');
+      await until(()=>area.textContent.includes('保存并应用到预览的草稿'));
+      check(area.textContent.includes('命中 1，未命中 1')&&!tagRules('demo').length,'template preview counts without saving');
+      click('保存并应用到预览的草稿');
+      await until(()=>!first.pending()&&!second.pending());
+      check(first.values().includes('Demo Song')&&!second.values().includes('FC')&&!tagRules('other').length,'worker templates apply per title and account');
+      const restored=tagChooser(area,source,()=>{});
+      await until(()=>!restored.pending());
+      check(restored.values().includes('96%'),'saved template restored on next draft');
+      source.title=()=>'【节奏光剑】First 80%';restored.refreshTitle();
+      source.title=()=>'【节奏光剑】Second 90%';restored.refreshTitle();
+      await until(()=>!restored.pending());
+      check(restored.values().includes('Second')&&!restored.values().includes('First'),'latest title wins when matching overlaps');
+      click('正则模板词库');
+      const picker=area.querySelector('.template-dialog select');
+      picker.value='0';picker.dispatchEvent(new Event('change'));
+      area.querySelector('.template-dialog input[type=checkbox]').click();
+      click('批量预览');
+      await until(()=>[...area.querySelectorAll('button')].some(b=>b.textContent==='仅保存词库'));
+      click('仅保存词库');
+      check(!tagRules('demo')[0].enabled&&restored.values().includes('Second'),'saving disabled rule leaves drafts untouched');
+      restored.regenerate();
+      check(!restored.pending()&&!restored.values().includes('Second'),'disabled library restores ordinary suggestions');
+      const slow=await matchTagLibrary([{...TAG_EXAMPLE,pattern:'(?<song>(a+)+)',mapping:'{song}'}],['a'.repeat(65)+'!']);
+      check(slow.errors[0]?.includes('超时'),'slow regex worker terminated');
+      host.remove();
+    }
+
     mount();uid='123';
     setTab('settings');
     const cfg=root.querySelector('.settings-view'),control=k=>cfg.querySelector('[data-delay='+k+']'),cfgBtn=t=>[...cfg.querySelectorAll('button')].find(b=>b.textContent===t);

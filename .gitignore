@@ -22,3 +22,4 @@
 !tests/media-editing.test.cjs
 !tests/ui/collections-dom.cjs
 !tests/ui/collections-dom-results.json
+!tests/tag-templates.test.cjs

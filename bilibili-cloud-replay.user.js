@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.16.0
+// @version      0.17.0
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -1254,6 +1254,100 @@
     };
   }
   // Suggestions are local and deterministic. Dates and episode counters are not tags.
+  const TAG_EXAMPLE={
+    name:'节奏光剑',enabled:true,priority:100,flags:'u',
+    pattern:'^【节奏光剑】\\s*(?<song>.+?)\\s+(?<score>\\d{1,3}(?:\\.\\d+)?%)(?:\\s+(?<fc>FC))?(?:\\s*\\[!bsr\\s+(?<bsr>[0-9a-fA-F]+)\\])?(?:\\s+\\d{4}-\\d{2}-\\d{2}\\s+\\d{2})?$',
+    mapping:'节奏光剑\n{song}\n{score}\n{fc}\n!bsr {bsr}'
+  };
+  // Self-contained worker entry. Never execute a user pattern on the UI thread.
+  function matchTagRule(rule,titles){
+    const {pattern,flags,mapping}=rule;
+    if(!pattern.trim()||pattern.length>1000||!/^(?:i?u?|ui)$/.test(flags))throw Error('请填写正则正文，标志仅支持 i 和 u');
+    const regex=new RegExp('^(?:'+pattern+')$',flags);
+    if(regex.test(''))throw Error('模板不能匹配空标题');
+    const lines=mapping.split('\n').map(s=>s.trim()).filter(Boolean);
+    const fields=lines.flatMap(line=>[...line.matchAll(/\{([a-zA-Z_]\w*)\}/g)].map(m=>m[1]));
+    if(!fields.length||lines.length>10||mapping.length>500||/[{},，]/.test(mapping.replace(/\{[a-zA-Z_]\w*\}/g,'')))throw Error('每行一个标签，至少映射一个 {英文组名}，最多 10 行');
+    // The empty alternative exposes the actual group names even without a sample match.
+    const groups=new RegExp('(?:'+pattern+')|',flags).exec('').groups||{};
+    for(const field of fields)if(!Object.hasOwn(groups,field))throw Error('找不到捕获组 '+field);
+    return titles.map(title=>{
+      const match=regex.exec(title);
+      if(!match)return null;
+      const values=[];
+      for(const line of lines){
+        let missing=false;
+        const value=line.replace(/\{(\w+)\}/g,(_,key)=>{
+          const part=match.groups[key]?.trim();
+          if(!part)missing=true;
+          return part||'';
+        }).trim();
+        if(!missing&&value&&!values.includes(value))values.push(value);
+      }
+      return values.length?values:null;
+    });
+  }
+  function runTagWorker(rule,titles){
+    return new Promise((resolve,reject)=>{
+      const url=URL.createObjectURL(new Blob(['onmessage=e=>{try{postMessage({values:('+matchTagRule.toString()+')(...e.data)})}catch(err){postMessage({error:err.message})}}'],{type:'text/javascript'}));
+      let worker,timer;
+      function finish(error,values){
+        clearTimeout(timer);worker?.terminate();URL.revokeObjectURL(url);
+        if(error)reject(new Error(error));else resolve(values);
+      }
+      try{
+        worker=new Worker(url);
+        worker.onmessage=e=>finish(e.data.error,e.data.values);
+        worker.onerror=e=>{e.preventDefault();finish('无法运行模板线程，请检查浏览器策略');};
+        timer=setTimeout(()=>finish('匹配超时，本轮已跳过'),800);
+        worker.postMessage([rule,titles]);
+      }catch(e){finish(e.message);}
+    });
+  }
+  async function matchTagLibrary(rules,titles,run=runTagWorker){
+    const hits=titles.map(()=>[]),errors=[];
+    for(const rule of rules.filter(r=>r.enabled).sort((a,b)=>b.priority-a.priority)){
+      try{
+        const results=await run(rule,titles);
+        results.forEach((values,i)=>{
+          if(values&&!hits[i].some(h=>JSON.stringify(h.values)===JSON.stringify(values)))hits[i].push({name:rule.name,values});
+        });
+      }catch(e){errors.push(rule.name+' · '+e.message);}
+    }
+    return {hits,errors};
+  }
+  function templateSuggestions(hit,defaults,dictionary,existing,preference){
+    const aliases=new Map(dictionary.map(([term,labels])=>[tagKey(term),labels]));
+    const seen=new Set(existing.map(tagKey)),out=[];
+    let slots=Math.max(0,10-seen.size);
+    const group='模板 · '+hit.name,kind=group+' ｜ '+hit.values.join(' · ');
+    for(const original of hit.values){
+      for(const value of aliases.get(tagKey(original))||[original]){
+        const key=tagKey(value);
+        if(seen.has(key))continue;
+        seen.add(key);
+        const invalid=value.length>20||/[,\r\n]/.test(value);
+        const selected=false;
+        out.push({group,kind,value,reason:'模板 · '+original,side:'dictionary',selected,invalid});
+      }
+    }
+    for(const {value} of defaults){
+      const key=tagKey(value);
+      if(seen.has(key))continue;
+      seen.add(key);
+      const selected=false;
+      out.push({group,kind,value,reason:'默认分词标签',side:'default',selected});
+    }
+    // Explicitly retained alternatives have first claim on the remaining slots.
+    for(const explicit of [true,false]){
+      for(const row of out){
+        const choice=preference(tagKey(row.value));
+        if(!slots||row.invalid||choice===false||(choice===true)!==explicit||(!explicit&&row.side==='default'))continue;
+        row.selected=true;slots--;
+      }
+    }
+    return out;
+  }
   function suggestVideoTags({title,topic='',existing=[],dictionary=[],preference=()=>null}={}){
     const seen=new Set(uniqueTags(existing).map(tagKey)),out=[],budget=Math.max(0,10-seen.size);
     const candidates=[],offer=(value,reason)=>candidates.push({value,reason});
@@ -2116,7 +2210,7 @@
       }
     };
   }
-  const core={reviewGroups,groupCuts,manualKey,snapEdge,gapSeconds,timingValue,autoTagTask,tagReviewReady,archiveStatus,enableNativeAudio,createCutDrafts,nativeTime,nativeTimeline,nativeClock,seekNativeBar,nativeURL,replayPlayback,replayPlaylist,replayPreview,replayMediaURL,keywordCuts,suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
+  const core={TAG_EXAMPLE,matchTagRule,matchTagLibrary,templateSuggestions,reviewGroups,groupCuts,manualKey,snapEdge,gapSeconds,timingValue,autoTagTask,tagReviewReady,archiveStatus,enableNativeAudio,createCutDrafts,nativeTime,nativeTimeline,nativeClock,seekNativeBar,nativeURL,replayPlayback,replayPlaylist,replayPreview,replayMediaURL,keywordCuts,suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
   if(typeof module==='object'&&module.exports) {module.exports=core;return;}
   if(location.origin===LIVE_ORIGIN){nativeChild();return;}
   if(window.top!==window.self) return;
@@ -2304,6 +2398,106 @@
     }
     return edits;
   }
+  const templateBoxes=new WeakMap();
+  const templateKey=uid=>'tag-templates-v1-'+uid;
+  function tagRules(uid){
+    const rules=GM_getValue(templateKey(uid),[]);
+    return Array.isArray(rules)?rules.filter(r=>r&&typeof r.name==='string'):[];
+  }
+  const pendingTemplates=new Map();
+  function scheduleTemplates(uid,rules,title,callback){
+    const key=JSON.stringify([uid,rules]);
+    if(!pendingTemplates.has(key)){
+      const jobs=[];
+      pendingTemplates.set(key,jobs);
+      queueMicrotask(async()=>{
+        pendingTemplates.delete(key);
+        const {hits,errors}=await matchTagLibrary(rules,jobs.map(j=>j.title));
+        jobs.forEach((job,i)=>job.callback(hits[i],errors));
+      });
+    }
+    pendingTemplates.get(key).push({title,callback});
+  }
+  function templateDialog(box,uid){
+    const peers=[...box.getRootNode().querySelectorAll('.tag-suggestions')].map(b=>templateBoxes.get(b)).filter(p=>p&&p.available());
+    const current=templateBoxes.get(box)||templateBoxes.get(box.closest('fieldset')?.querySelector('.tag-suggestions:not(.tag-manual)'))||peers[0];
+    const dialog=el('dialog',undefined,'template-dialog'),form=el('div'),report=el('div'),message=el('p'),actions=el('div');
+    dialog.setAttribute('aria-label','正则模板词库');
+    dialog.style.cssText='width:min(680px,92vw);max-height:86vh;overflow:auto;box-sizing:border-box;overflow-wrap:anywhere';
+    dialog.append(el('h3','标签词库 · 正则模板'),form,message,report,actions);
+    box.append(dialog);
+    dialog.onclose=()=>dialog.remove();
+    dialog.oncancel=e=>e.stopPropagation();
+    const library=tagRules(uid),picker=el('select');
+    picker.append(new Option('新建 · 节奏光剑示例','-1'));
+    library.forEach((r,i)=>picker.append(new Option((r.enabled?'':'已停用 · ')+r.name,String(i))));
+    form.append(picker);
+    const fields={};
+    for(const [key,label,type] of [['name','模板名称'],['enabled','启用','checkbox'],['priority','优先级（较大优先）','number'],['flags','标志（u / i / iu）'],['pattern','完整标题正则（不写两侧斜线）','textarea'],['mapping','每行一个标签，可写固定文字或 {组名}，可选组为空时跳过整行','textarea'],['sample','试匹配标题']]){
+      const line=el('label',label),input=fields[key]=el(type==='textarea'?'textarea':'input');
+      line.style.cssText='display:block;margin:8px 0';
+      if(type==='textarea')input.rows=key==='mapping'?5:3;
+      else input.type=type||'text';
+      if(type!=='checkbox')input.style.cssText='width:100%;box-sizing:border-box;padding:6px;border:1px solid #bbcede;border-radius:6px;font:14px/1.5 monospace';
+      line.append(input);form.append(line);
+    }
+    fields.sample.value=current?.title()||'【节奏光剑】示例 95.5% FC [!bsr abc]';
+    let version=0;
+    function reset(){version++;actions.replaceChildren();report.replaceChildren();message.textContent='先预览再保存。仅保存词库不会改动已打开的草稿。';}
+    function load(){
+      const rule=library[Number(picker.value)]||TAG_EXAMPLE;
+      for(const key of Object.keys(rule))if(fields[key])fields[key][key==='enabled'?'checked':'value']=rule[key];
+      reset();
+    }
+    picker.onchange=load;form.oninput=reset;
+    async function preview(batch,remove=false){
+      reset();const token=version,index=Number(picker.value);
+      try{
+        const next=library.slice(),rule={name:fields.name.value.trim(),enabled:fields.enabled.checked,priority:fields.priority.valueAsNumber,flags:fields.flags.value.trim(),pattern:fields.pattern.value,mapping:fields.mapping.value};
+        if(remove){assert(index>=0,'请选择已有模板');next.splice(index,1);}
+        else{
+          assert(rule.name&&Number.isFinite(rule.priority)&&!library.some((r,i)=>i!==index&&r.name===rule.name),'请填写不重复的名称和有效优先级');
+          next[index<0?next.length:index]=rule;
+        }
+        const targets=batch?peers:[current].filter(Boolean);
+        const titles=batch?targets.map(p=>p.title()):[fields.sample.value.trim()];
+        assert(titles.length&&titles.every(Boolean),'请先输入标题');
+        message.textContent='正在试匹配…';
+        const trial=remove||!rule.enabled?[]:await runTagWorker(rule,titles);
+        const {hits,errors}=await matchTagLibrary(next,titles);
+        if(version!==token||!dialog.open)return;
+        let over=0;
+        titles.forEach((title,i)=>{
+          const item=el('section',undefined,'tag-comparison'),p=targets[i]||current;
+          item.append(el('strong',title),el('div','本模板试算 · '+(remove?'删除':!rule.enabled?'停用':trial[i]?.join(' / ')||'未命中')));
+          const before=p?.values()||[],after=p?.preview(title,hits[i][0])||[];
+          item.append(el('div','当前建议已选 · '+(before.join(' / ')||'无')),el('div','应用后已选 · '+(after.join(' / ')||'无')));
+          for(const h of hits[i]){
+            const bad=h.values.filter(v=>v.length>20||v.includes(','));
+            if(bad.length)over++;
+            item.append(el('div',h.name+' · '+h.values.join(' / ')+(bad.length?' ⚠ 请缩写或拆分（单项 1–20 字，不含英文逗号）':'')));
+          }
+          report.append(item);
+        });
+        const count=hits.filter(h=>h.length).length;
+        message.textContent='启用规则命中 '+count+'，未命中 '+(titles.length-count)+'，冲突 '+hits.filter(h=>h.length>1).length+'，超限 '+over+'。'+errors.join(' · ');
+        const save=apply=>{
+          if(token!==version)return;
+          if(JSON.stringify(tagRules(uid))!==JSON.stringify(library)){reset();message.textContent='词库已变化，请重新打开';return;}
+          GM_setValue(templateKey(uid),next);
+          dialog.close();dialog.remove();
+          if(apply)targets.forEach(p=>p.apply());
+        };
+        button(remove?'确认删除':'仅保存词库',()=>save(false),actions);
+        if(!remove&&!errors.length&&targets.length&&(batch||titles[0]===current.title()))button(batch?'保存并应用到预览的草稿':'保存并应用到本条',()=>save(true),actions);
+      }catch(e){if(token===version)message.textContent=e.message;}
+    }
+    button('试匹配',()=>preview(false),form);
+    button('批量预览',()=>preview(true),form);
+    button('预览删除',()=>preview(true,true),form);
+    button('取消',()=>dialog.close(),form);
+    load();dialog.showModal();
+  }
   function tagChooser(parent,source,onChange){
     const manual=Array.isArray(source.initial);
     const selectionPrefix='tag-selection-v1-'+source.uid+'-';
@@ -2335,13 +2529,14 @@
     const closeEditor=(focus=true)=>{const id=editing?.id;editing=null;if(editor.open)editor.close();if(focus)list.querySelector(`[data-tag-id="${id}"] .tag-edit`)?.focus();};
     const chooseMode=value=>{mode=value;rename.setAttribute('aria-pressed',String(mode==='rename'));split.setAttribute('aria-pressed',String(mode==='split'));input.rows=mode==='split'?3:1;input.setAttribute('aria-label',mode==='split'?'拆分后的标签':'修改标签名称');help.textContent=mode==='split'?'每行一个标签，也可用中英文逗号、顿号或分号分隔；标签内的空格会保留。':'输入新的标签名称，最多20个字符。';error.textContent='';save.textContent=mode==='split'?'确认拆分':'保存修改';};
     const rename=button('修改',()=>chooseMode('rename'),options),split=button('拆分',()=>chooseMode('split'),options);
+    button('保存为模板',()=>{closeEditor(false);templateDialog(box,source.uid);},options);
     button('取消',()=>closeEditor(),actions);
     const save=button('保存修改',()=>{
       if(disabled||!editing)return;
       try{
         const values=approvedVideoTags(mode==='split'?input.value.split(/[\r\n,，、;；]+/u).map(v=>v.trim()).filter(Boolean):[input.value]);
         assert(mode!=='split'||values.length>=2,'拆分后至少需要两个不同的标签');
-        const proposed=rows.flatMap(r=>r.id===editing.id?values.map(value=>({...r,id:++nextId,value,reason:'手动编辑'})):r),merged=[],seen=new Map();
+        const proposed=rows.flatMap(r=>r.id===editing.id?values.map(value=>({...r,id:++nextId,value,invalid:false,reason:'手动编辑'})):r),merged=[],seen=new Map();
         for(const row of proposed){const key=JSON.stringify([row.group,row.side,tagKey(row.value)]),old=seen.get(key);if(old)old.selected||=row.selected;else{const fresh={...row};seen.set(key,fresh);merged.push(fresh);}}
         selectedValues(merged);
         GM_setValue('tag-dictionary-v1-'+source.uid+'-'+tagKey(editing.value),values);
@@ -2361,7 +2556,7 @@
             const frame=el('section',undefined,'tag-comparison');
             frame.setAttribute('aria-label',row.kind+' · '+row.group);frame.append(el('h4',row.kind));
             sides={};groups.set(row.group,sides);
-            for(const [side,label] of [['dictionary','词典标签'],['default','默认分词标签']]){
+            for(const [side,label] of [['dictionary',row.kind.startsWith('模板 · ')?'模板标签':'词典标签'],['default','默认分词标签']]){
               const line=el('div',undefined,'tag-variant');line.dataset.side=side;line.append(el('small',label));
               if(!rows.some(r=>r.group===row.group&&r.side===side))line.append(el('small','已包含在现有标签中'));
               frame.append(line);sides[side]=line;
@@ -2382,6 +2577,7 @@
             notice.textContent='';onChange();
           }catch(e){notice.textContent=e.message;}
         },chip,'tag-toggle'),edit=button('',()=>openEditor(row),chip,'tag-edit');
+        if(row.invalid)chip.append(el('small','请修改或拆分 · 单标签 1–20 字，不含英文逗号'));
         chip.dataset.tagId=String(row.id);chip.dataset.tone=String(index%5);chip.dataset.selected=String(row.selected);chip.title=row.reason;
         if(row.reason==='词典'&&!row.group)toggle.append(el('span','词典','tag-source'));
         toggle.setAttribute('aria-label','保留标签 '+row.value+(row.reason==='词典'?'（来自词典）':'')+' · '+source.label);toggle.setAttribute('aria-pressed',String(row.selected));toggle.disabled=edit.disabled=disabled;
@@ -2389,17 +2585,48 @@
         const icon=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS(icon.namespaceURI,'path');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true');path.setAttribute('d','m16 3 5 5-12 12-6 1 1-6ZM14 5l5 5');path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');path.setAttribute('stroke-width','1.8');path.setAttribute('stroke-linejoin','round');icon.append(path);edit.append(icon);container.append(chip);
       }if(!rows.length&&!manual)list.append(el('small','没有新的标签建议。'));
     }
-    let generatedTitle,discarded=false;
-    function generate(){
-      generatedTitle=source.title().trim();
-      const pinned=rows.filter(r=>r.reason==='手动添加'||r.reason==='手动编辑');
+    let generatedTitle,discarded=false,revision=0,pending=false;
+    const excluded=new Set();
+    const templateInfo=el('div',undefined,'template-info');
+    function buildRows(title,hit){
+      const pinned=rows.filter(r=>r.reason==='手动添加'||r.reason==='手动编辑').map(r=>({...r,group:undefined,side:undefined}));
       const keep=new Set(pinned.map(r=>tagKey(r.value)));
       const reserved=new Set((source.reserved?.()||[]).map(tagKey));
-      const suggestions=suggestVideoTags({title:generatedTitle,existing:[...(source.existing?.()||[]),...pinned.filter(r=>r.selected).map(r=>r.value)],
-        dictionary:savedTagEdits(source.uid),preference:key=>reserved.has(key)?false:GM_getValue(selectionPrefix+key,null)
-      });
-      const fresh=suggestions.filter(row=>!reserved.has(tagKey(row.value))&&!keep.has(tagKey(row.value)));
+      const existing=[...(source.existing?.()||[]),...pinned.filter(r=>r.selected).map(r=>r.value)];
+      const dictionary=savedTagEdits(source.uid),preference=key=>reserved.has(key)?false:GM_getValue(selectionPrefix+key,null);
+      const defaults=suggestVideoTags({title,existing,dictionary:hit?[]:dictionary,preference});
+      const suggestions=hit?templateSuggestions(hit,defaults,dictionary,existing,preference):defaults;
+      const fresh=suggestions.filter(row=>!excluded.has(tagKey(row.value))&&!reserved.has(tagKey(row.value))&&!keep.has(tagKey(row.value)));
       return [...pinned,...fresh.map(r=>({...r,id:++nextId,selected:!discarded&&(r.selected??true)}))];
+    }
+    function generate(){
+      excluded.clear();
+      const token=++revision,title=generatedTitle=source.title().trim(),rules=tagRules(source.uid);
+      templateInfo.replaceChildren();
+      pending=rules.some(r=>r.enabled);
+      if(!pending)return buildRows(title);
+      templateInfo.textContent='正在匹配标签模板…';
+      scheduleTemplates(source.uid,rules,title,(hits,errors)=>{
+        if(revision!==token)return;
+        pending=false;templateInfo.replaceChildren();
+        if(disabled||!box.isConnected||title!==source.title().trim())return;
+        if(errors.length)templateInfo.append(el('p',errors.join(' · ')));
+        if(hits.length){
+          templateInfo.append(el('div',(hits.length>1?'多条模板命中，已按优先级选择第一条 · ':'模板原文 · ')+title));
+          const choose=hit=>{
+            if(disabled)return;
+            rows=buildRows(title,hit);paint();onChange();
+            for(const b of templateInfo.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.rule===(hit?.name||'')));
+          };
+          if(hits.length>1)for(const h of hits)button(h.name+' · '+h.values.join(' / '),()=>choose(h),templateInfo).dataset.rule=h.name;
+          button('仅用默认分词',()=>choose(null),templateInfo).dataset.rule='';
+          choose(hits[0]);
+        }else{
+          templateInfo.append(el('small','未命中，使用默认分词'));
+          rows=buildRows(title);paint();onChange();
+        }
+      });
+      return rows;
     }
     function refreshTitle(){
       if(manual||generatedTitle===source.title().trim())return;
@@ -2426,11 +2653,16 @@
     }
     function exclude(values){
       const keys=new Set(values.map(tagKey));
+      for(const key of keys)excluded.add(key);
       rows=rows.filter(row=>!keys.has(tagKey(row.value)));
       paint();
     }
     if(manual)replace(source.initial,source.checked!==false);
-    else{rows=generate();if(source.saved){rows=source.saved.rows;discarded=source.saved.discarded;nextId=Math.max(nextId,...rows.map(r=>r.id));}paint();button('重新生成标签',regenerate,box);}
+    else{
+      box.insertBefore(templateInfo,list);
+      templateBoxes.set(box,{title:()=>source.title().trim(),available:()=>!disabled,values:()=>selectedValues(rows),preview:(title,hit)=>selectedValues(buildRows(title,hit)),apply:()=>{rows=generate();paint();onChange();}});
+      button('正则模板词库',()=>templateDialog(box,source.uid),box);
+      if(!source.saved)rows=generate();else{generatedTitle=source.title().trim();rows=source.saved.rows;discarded=source.saved.discarded;nextId=Math.max(nextId,...rows.map(r=>r.id));}paint();button('重新生成标签',regenerate,box);}
     if(!source.hideAdd){
       const line=el('div'),field=el('input');
       line.style.cssText='display:flex;align-items:center;gap:6px;flex-wrap:wrap';
@@ -2445,7 +2677,7 @@
       line.append(field);button('添加标签',commit,line);box.append(line);
     }
     button('全部保留',retain,box);button('全部丢弃',discard,box);parent.append(box);
-    return {snapshot:()=>structuredClone({rows,discarded}),values:()=>selectedValues(rows),all:()=>rows.map(r=>r.value),replace,add,exclude,
+    return {pending:()=>pending,snapshot:()=>structuredClone({rows,discarded}),values:()=>{assert(!pending,'请等待标签模板匹配完成');return selectedValues(rows);},all:()=>rows.map(r=>r.value),replace,add,exclude,
       disable:value=>{disabled=value;if(value)closeEditor(false);for(const n of box.querySelectorAll('button,input,textarea,select'))n.disabled=value;},refreshTitle,regenerate,retain,discard,box};
   }
   let editLayer=null;
@@ -3601,10 +3833,11 @@
       entry.edit.hidden=!t?.avid;entry.edit.disabled=running;
       entry.tagsUI?.disable(locked);if(entry.tagResult)entry.tagResult.textContent=tagUpdateText(t);
       entry.retry.hidden=!['failed','unknown'].includes(entry.queueState);
-      entry.retry.textContent=entry.queueState==='unknown'?'核对投稿结果':'发布此段';entry.retry.disabled=running||(entry.queueState!=='unknown'&&(entry.pending||entry.savePending||entry.saveError||entry.needsChoice||!entry.imageLoaded||entry.titleInput.getAttribute('aria-invalid')==='true'));
+      entry.retry.textContent=entry.queueState==='unknown'?'核对投稿结果':'发布此段';entry.retry.disabled=running||(entry.queueState!=='unknown'&&(entry.tagsUI?.pending()||entry.pending||entry.savePending||entry.saveError||entry.needsChoice||!entry.imageLoaded||entry.titleInput.getAttribute('aria-invalid')==='true'));
     }
     async function execute(targets,checkOnly=false){
       if(closed||running||active||invalid||plan!==snapshot||!inRoute())return;
+      if(targets.some(e=>e.tagsUI.pending()))return;
       const checked=update();if(!checkOnly&&(!targets.length||targets.some(e=>e.pending||e.savePending||e.saveError||e.needsChoice||!e.imageLoaded||checked.errors[e.clip.key])))return;
       const frozen=targets.map(entry=>({entry,title:checked.titles[entry.clip.key],cover:{...entry.choice},tags:entry.tagsUI.values()}));
       running=true;stopRequested=false;started=started||!checkOnly;batchActive=!checkOnly;active=true;renderBusy();update();
@@ -3636,7 +3869,7 @@
       if(closed)return;const drafts=Object.fromEntries(entries.map(e=>[e.clip.key,e.titleInput.value])),checked=validateTitleDrafts(clips,drafts,(snapshot.published||[]).filter(p=>!entries.some(e=>e.queueState==='done'&&ledger.tasks[e.clip.key]?.sliceId===p.sliceId)));
       for(const e of entries){const error=checked.errors[e.clip.key]||'';e.titleError.textContent=error;e.titleInput.setAttribute('aria-invalid',String(!!error));e.titleCount.textContent=`${e.titleInput.value.trim().length}/80`;const img=e.imageBox.querySelector('img');if(img)img.alt=(checked.titles[e.clip.key]||e.clip.title)+' 投稿封面';}
       const ready=entries.filter(e=>!e.pending&&!e.savePending&&!e.saveError&&!e.needsChoice&&e.imageLoaded).length,invalidTitles=Object.keys(checked.errors).length;progress.textContent=`封面已就绪 ${ready}/${clips.length}${invalidTitles?' · '+invalidTitles+' 个标题待修改':''}`;
-      const pending=entries.filter(e=>e.queueState==='pending');submit.textContent=started?'继续发布未处理片段':'确认并开始投稿';submit.disabled=!pending.length||pending.some(e=>e.pending||e.savePending||e.saveError||e.needsChoice||!e.imageLoaded||checked.errors[e.clip.key])||running||active||invalid||plan!==snapshot;for(const b of timingButtons)b.disabled=running||started;checkButton.disabled=running||tagRunning;tagsButton.disabled=running||tagRunning||!entries.some(e=>ledger.tasks[e.clip.key]?.approvedTags?.length&&ledger.tasks[e.clip.key]?.tagUpdate?.state!=='verified');closeButton.textContent=running?'停止后再关闭':started?'关闭窗口':'取消';stopButton.hidden=!running;for(const e of entries)status(e);return checked;
+      const pending=entries.filter(e=>e.queueState==='pending');submit.textContent=started?'继续发布未处理片段':'确认并开始投稿';submit.disabled=!pending.length||pending.some(e=>e.tagsUI?.pending()||e.pending||e.savePending||e.saveError||e.needsChoice||!e.imageLoaded||checked.errors[e.clip.key])||running||active||invalid||plan!==snapshot;for(const b of timingButtons)b.disabled=running||started;checkButton.disabled=running||tagRunning;tagsButton.disabled=running||tagRunning||!entries.some(e=>ledger.tasks[e.clip.key]?.approvedTags?.length&&ledger.tasks[e.clip.key]?.tagUpdate?.state!=='verified');closeButton.textContent=running?'停止后再关闭':started?'关闭窗口':'取消';stopButton.hidden=!running;for(const e of entries)status(e);return checked;
     }
     function showImage(entry){
       const version=++entry.imageVersion;entry.imageLoaded=false;const img=el('img');img.className='cover-preview';img.tabIndex=0;img.title='悬停或聚焦放大查看封面';img.alt=entry.clip.title+' 投稿封面';img.referrerPolicy='no-referrer';
