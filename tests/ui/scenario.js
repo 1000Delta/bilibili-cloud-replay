@@ -354,25 +354,43 @@
     check(groupTabs().length===1&&groupTabs()[0].dataset.group.startsWith('supp-')&&t().querySelector('.publish-cut').checked,'supplement starts selected on independent full recording timeline');
     check(t().querySelector('.append-replay').disabled,'blocked default cannot be accidentally appended');
     tb('取消调整').click();blockedReplay.state=priorState;GM_setValue('cut-drafts-v1-123','{}');
+    const trimmed={...session,end:start+1946,ranges:[[start+2,start+1944]]};
+    const whole={...made.clips[0],start:start+2,end:start+1944,key:'trimmed'};
+    engine.snapshot={uid:'123',created:env.now(),token:'trimmed',clips:[whole],sessions:[trimmed],published:[]};
+    timingEditor(engine.snapshot,liveKey,['trimmed'],()=>{},undefined,true);
+    check(input('片段 1 开始时间').value==='00:00:00'&&input('片段 1 结束时间').value==='00:32:22','supplement spans entire available recording despite broadcast margins');
+    check(t().querySelector('.boundary[data-field=start]').style.left==='0%'&&t().querySelector('.boundary[data-field=end]').style.left==='100%'&&t().querySelector('.recording-clock').textContent.includes('下播前 2 秒'),'recorded boundaries align with both axis edges and explain unavailable margins');
+    for(const [field,time] of [['开始','00:00:01'],['结束','00:32:21'],['开始','00:00:00'],['结束','00:32:22']]){
+      const node=input('片段 1 '+field+'时间');node.value=time;node.dispatchEvent(new Event('change'));
+    }
+    for(const [edge,fraction] of [['start',.1],['end',.9],['start',0],['end',1]]){
+      const handle=t().querySelector('.boundary[data-field='+edge+']'),bounds=t().querySelector('.cut-axis').getBoundingClientRect();
+      for(const type of ['pointerdown','pointermove','pointerup'])handle.dispatchEvent(new PointerEvent(type,{pointerId:84,button:0,clientX:bounds.left+bounds.width*fraction}));
+    }
+    const fullDraft=readDraft('123',liveKey).cuts[0];
+    const fullBody=payload({...whole,...fullDraft,title:'示例',cover:'https://i0.hdslb.com/bfs/live/mock.jpg'},'a'.repeat(32));
+    check(fullBody.start_ts===start+2&&fullBody.end_ts===start+1944,'dragging to both edges submits untrimmed stream timestamps in mock payload');
+    check(fullDraft.start===whole.start&&fullDraft.end===whole.end,'typed full range preserves absolute recording timestamps');
+    tb('取消调整').click();GM_setValue('cut-drafts-v1-123','{}');
     const gapSession={...session,ranges:[[start+2,start+368],[start+371,end]]};
     const parts=gapSession.ranges.map(([a,b],i)=>({...made.clips[0],key:'gap'+i,start:a,end:b}));
     engine.snapshot={uid:'123',created:env.now(),token:'gap',clips:parts,sessions:[gapSession],published:[]};
     timingEditor(engine.snapshot,liveKey,parts.map(c=>c.key),()=>{},'v-'+parts[1].start+'-'+parts[1].end);
-    check(groupTabs().length===2&&input('片段 1 开始时间').value==='00:06:11','two selected videos open separate timelines at the chosen group');
+    check(groupTabs().length===2&&input('片段 1 开始时间').value==='00:06:09','two selected videos open separate timelines at the chosen group');
     input('片段 1 开始时间').value='00:01:00';input('片段 1 开始时间').dispatchEvent(new Event('change'));
     groupTabs()[0].click();
-    check(input('片段 1 结束时间').value==='00:06:08','overlap in a different video leaves the first timeline unchanged');
+    check(input('片段 1 结束时间').value==='00:06:06','overlap in a different video leaves the first timeline unchanged');
     tb('取消调整').click();GM_setValue('cut-drafts-v1-123','{}');
     const openGap=()=>timingEditor(engine.snapshot,liveKey,['gap0','gap1'],()=>{});
     openGap();tb('跨缺口合并下一段').click();
-    check(t().querySelectorAll('.segment').length===1&&input('片段 1 结束时间').value==='00:10:00','merge default segments across recording gap');
+    check(t().querySelectorAll('.segment').length===1&&input('片段 1 结束时间').value==='00:09:58','merge default segments across recording gap');
     tb('重置本次调整').click();[...t().querySelectorAll('.segment')][1].querySelectorAll('button')[1].click();
-    check(input('片段 1 结束时间').value==='00:06:08','single remaining segment at recording break');
+    check(input('片段 1 结束时间').value==='00:06:06','single remaining segment at recording break');
     handle=t().querySelector('.boundary[data-field=end]');rect=t().querySelector('.cut-axis').getBoundingClientRect();
     for(const type of ['pointerdown','pointermove','pointerup'])handle.dispatchEvent(new PointerEvent(type,{pointerId:79,button:0,clientX:rect.left+rect.width*.8}));
-    check(input('片段 1 结束时间').value==='00:08:00'&&t().textContent.includes('跨录像缺口 00:00:03'),'end drag passes 06:08 and shows gap');
+    check(input('片段 1 结束时间').value==='00:07:58'&&t().textContent.includes('跨录像缺口 00:00:03'),'end drag passes 06:08 and shows gap');
     tb('取消调整').click();openGap();
-    check(input('片段 1 结束时间').value==='00:08:00','gap-spanning draft survives reopen');
+    check(input('片段 1 结束时间').value==='00:07:58','gap-spanning draft survives reopen');
     input('片段 1 结束时间').value='00:09:00';input('片段 1 结束时间').dispatchEvent(new Event('change'));
     check(input('片段 1 结束时间').value==='00:09:00','typed endpoint after gap accepted');
     // Simulate the native child handshake without navigating to any remote page.
@@ -394,9 +412,9 @@
       reply('state',{time:request.time,seq:request.seq,paused:false});
       check(child().style.visibility==='visible'&&input('回放播放器').value==='native','native playback visible after confirmed seek');
       const firstFrame=child();clickAt(.2);
-      check(child()===firstFrame&&request.seq===2&&Math.abs(request.time-118)<=1,'seek back to first stream reuses native player');
+      check(child()===firstFrame&&request.seq===2&&Math.abs(request.time-120)<=1,'seek back to first stream reuses native player');
       const edgeClick=new MouseEvent('click');
-      Object.defineProperty(edgeClick,'clientX',{value:bounds.left+371/600*bounds.width});
+      Object.defineProperty(edgeClick,'clientX',{value:bounds.left+369/598*bounds.width});
       axis.dispatchEvent(edgeClick);
       check(request.time>367&&request.time<368,'first second of next stream clears native inclusive end');
       const bar=document.createElement('div');
