@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站云端回放分段助手
 // @namespace    local.bilibili.cloud-replay
-// @version      0.17.0
+// @version      0.17.2
 // @license      MIT
 // @description  缓存并后台发现已结束回放，卡片内多选投稿；同日同主题跨场次连续编号，预览随机帧封面后按钮确认提交。
 // @match        https://link.bilibili.com/*
@@ -368,9 +368,30 @@
       for(const c of clips.filter(c=>c.liveKey===s.liveKey))for(const info of c.publications)map.set(info.sliceId,info);
       s.publications=[...map.values()];}
   }
+  // Coverage measures default replay seconds only. A title match alone is
+  // evidence of a conflict, never proof that this broadcast was posted.
+  function replayStatus(session,clips,records){
+    if(session.pending)return '正在读取详情';
+    if(session.error)return '暂不可投稿';
+    const defaults=clips.filter(c=>!c.manual);
+    const status=session.coverage?.status||'状态待核对';
+    if(status==='已投稿')return status;
+    if(defaults.some(c=>['sending','accepted','processing','unknown'].includes(c.state)))return '处理中 / 待核对';
+    if(status==='部分已投稿'||status==='处理中')return status;
+    const related=records.filter(p=>{
+      if(p.liveKey&&session.liveKey)return p.liveKey===session.liveKey;
+      return Number.isFinite(p.start)&&Number.isFinite(p.end)&&p.end>p.start&&overlaps(session.start,session.end,p.start,p.end);
+    });
+    if(related.some(p=>p.state==='已投稿'))return '已有片段投稿';
+    if(related.some(p=>p.state==='处理中'))return '片段处理中';
+    if(defaults.some(c=>c.state==='posted'))return '投稿记录待核对';
+    if(defaults.some(c=>c.planConflict||c.state==='duplicate'))return '投稿冲突待核对';
+    if(defaults.some(c=>['remote_failed','rejected'].includes(c.state)))return '投稿失败';
+    return status;
+  }
   function statusTone(status) {
-    return ['已投稿','posted'].includes(status)?'tone-green':['未投稿','投稿失败','ready','retry_ready','rejected','remote_failed'].includes(status)?'tone-red':
-      ['部分已投稿','duplicate'].includes(status)?'tone-amber':'tone-blue';
+    return ['已投稿','已有片段投稿','posted'].includes(status)?'tone-green':['未投稿','投稿失败','ready','retry_ready','rejected','remote_failed'].includes(status)?'tone-red':
+      ['部分已投稿','投稿冲突待核对','duplicate'].includes(status)?'tone-amber':'tone-blue';
   }
   function randomFrameTimestamp(clip,previous,random=Math.random) {
     const seconds=clip.end-clip.start;assert(Number.isInteger(seconds)&&seconds>0,'片段范围无效');
@@ -2210,7 +2231,7 @@
       }
     };
   }
-  const core={TAG_EXAMPLE,matchTagRule,matchTagLibrary,templateSuggestions,reviewGroups,groupCuts,manualKey,snapEdge,gapSeconds,timingValue,autoTagTask,tagReviewReady,archiveStatus,enableNativeAudio,createCutDrafts,nativeTime,nativeTimeline,nativeClock,seekNativeBar,nativeURL,replayPlayback,replayPlaylist,replayPreview,replayMediaURL,keywordCuts,suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
+  const core={replayStatus,TAG_EXAMPLE,matchTagRule,matchTagLibrary,templateSuggestions,reviewGroups,groupCuts,manualKey,snapEdge,gapSeconds,timingValue,autoTagTask,tagReviewReady,archiveStatus,enableNativeAudio,createCutDrafts,nativeTime,nativeTimeline,nativeClock,seekNativeBar,nativeURL,replayPlayback,replayPlaylist,replayPreview,replayMediaURL,keywordCuts,suggestVideoTags,approvedVideoTags,videoShotFrame,matchesEdit,CollectionManager,COLLECTION_LABEL,collectionJobDisplay,collectionDetail,collectionSection,collectionVideo,collectionCreateBody,collectionNormalize,collectionKeywords,suggestCollections,createListPageTracker,cutTime,cutClock,parseDanmakuASS,minuteBuckets,validateCuts,splitAround,assURL,createASSReader,ManuscriptEditor,EDIT_LABEL,bracketTags,uniqueTags,stableJSON,manuscriptIdentity,manuscriptData,manuscriptFields,editTarget,editPayload,imageFailure,normalizeImage,stableCover,publishCoverURL,checkedImage,createImageReader,requestIntervalMs,createRequestTransport,validateTitleDrafts,parseCardDuration,matchPublishedCard,reversePublication,indexPublications,publicationInfo,relatedPublications,statusTone,randomFrameTimestamp,frameSelection,CACHE_POLICY,cleanStreams,sessionCoverage,matchSession,Engine,ROUTES,MAX,CHUNK,parseJSON,time,stamp,date,duration,title,makeClips,assignDailyNumbers,remoteConflict,payload};
   if(typeof module==='object'&&module.exports) {module.exports=core;return;}
   if(location.origin===LIVE_ORIGIN){nativeChild();return;}
   if(window.top!==window.self) return;
@@ -2982,7 +3003,7 @@
     for(const s of sessions){
       const clips=plan.clips.filter(c=>c.liveKey===s.liveKey),available=clips.filter(c=>!c.blocked);
       const box=el('details',undefined,'session');box.dataset.key=s.liveKey;box.open=hadDetails?open.has(s.liveKey):true;
-      const summary=el('summary'),left=el('div'),numbers=clips.map(c=>c.sequence),span=numbers.length?` · 序号${String(Math.min(...numbers)).padStart(2,'0')}–${String(Math.max(...numbers)).padStart(2,'0')}`:'';left.append(el('strong',s.topic),el('small',`${stamp(s.start)} · ${clips.length}段${span}`));summary.append(left,publicationBadge(s.error?'暂不可投稿':s.coverage?.status||'状态待核对',sessionPublications(s)));box.append(summary);
+      const summary=el('summary'),left=el('div'),numbers=clips.map(c=>c.sequence),span=numbers.length?` · 序号${String(Math.min(...numbers)).padStart(2,'0')}–${String(Math.max(...numbers)).padStart(2,'0')}`:'';left.append(el('strong',s.topic),el('small',`${stamp(s.start)} · ${clips.length}段${span}`));const records=sessionPublications(s);summary.append(left,publicationBadge(replayStatus(s,clips,records),records));box.append(summary);
       const body=el('div',undefined,'session-body');
       const line=el('div',undefined,'session-actions'),group=el('label');
       addTimingButton(line,s);
@@ -3033,7 +3054,7 @@
   let timingLayer=null,cancelTiming=null;
   function addTimingButton(parent,session,pub){
     if(!pub&&(!plan?.clips.some(c=>c.liveKey===session.liveKey&&!c.manual)||session.error))return;
-    button('弹幕与切片',async()=>{
+    const open=async supplementary=>{
       if(active||invalid||timingLayer||reviewLayer)return;
       if(pub&&!session){
         const context=currentScanContext(),original=plan;
@@ -3065,10 +3086,13 @@
         plan=result.plan;chosen.clear();
         for(const key of result.keys)chosen.add(key);
         render();review();
-      });
-    },parent,'open-timing').disabled=active||invalid;
+      },undefined,supplementary);
+    };
+    button('弹幕与切片',()=>open(false),parent,'open-timing').disabled=active||invalid;
+    if(!pub&&plan.clips.some(c=>c.liveKey===session.liveKey&&!c.manual&&['posted','duplicate'].includes(c.state)))
+      button('补充投稿',()=>open(true),parent,'open-timing primary').disabled=active||invalid;
   }
-  function timingEditor(snapshot,liveKey,selectedKeys,onApplied,focusGroup) {
+  function timingEditor(snapshot,liveKey,selectedKeys,onApplied,focusGroup,supplementary=false) {
     if(timingLayer)return;const session=snapshot.sessions.find(s=>s.liveKey===liveKey),selected=snapshot.clips.filter(c=>selectedKeys.includes(c.key)&&c.liveKey===liveKey);
     const draft=readDraft(snapshot.uid,liveKey);
     const source=snapshot.clips.filter(c=>c.liveKey===liveKey&&!c.manual);
@@ -3763,6 +3787,16 @@
         }
       }catch{draftStatus.textContent='草稿与当前录像范围不符，未恢复。继续编辑将覆盖草稿。';}
     }
+    if(supplementary){
+      const previous=groups===initial?[]:groups;
+      const existing=previous.find(g=>g.id.startsWith('supp-'));
+      const extra=existing||{id:'supp-'+crypto.randomUUID(),name:'补充投稿',prefix:false,cuts:baseCuts(scope)};
+      for(const g of previous)if(g!==extra)for(const c of g.cuts)c.publish=false;
+      groups=existing?previous:[...previous,extra];
+      focusGroup=extra.id;
+      heading.textContent='补充投稿 · '+session.topic;
+      intro.textContent=(existing?'已恢复补充投稿草稿。':'已按整场可用录像建立独立分组。')+'允许与原稿重叠，请调整时间或取消不需要的段。其他草稿组已取消勾选，标题须与已有稿件不同。应用后还需确认投稿。';
+    }
     current=groups.find(g=>g.id===focusGroup)||groups[0];
     cuts=current.cuts;prefixChoice.checked=current.prefix;
     appendReplay.checked=groups.some(g=>g.id==='default');
@@ -4115,16 +4149,16 @@
       const originalTitle=card.querySelector('.info .title'),minute=card.querySelector('.info .date')?.textContent.trim();
       const s=plan&&matchSession(plan.sessions,originalTitle?.getAttribute('title')||originalTitle?.textContent||'',minute);if(s)matched++;
       const clips=s?plan.clips.filter(c=>c.liveKey===s.liveKey&&!c.manual):[],available=clips.filter(c=>!c.blocked),all=available.length>0&&available.every(c=>chosen.has(c.key));
-      const ownPending=clips.some(c=>['sending','accepted','processing','unknown'].includes(c.state));
-      const status=!s?(plan?'本页待扫描':'等待当前页扫描'):s.pending?'正在读取详情':s.error?'暂不可投稿':ownPending?'处理中 / 待核对':s.coverage?.status||'状态待核对';
+      const records=s?sessionPublications(s):[];
+      const status=!s?(plan?'本页待扫描':'等待当前页扫描'):replayStatus(s,clips,records);
       const sig=JSON.stringify(['replays',s?.liveKey,status,available.map(c=>c.title),all,active,invalid,plan?.created,clips.map(c=>[c.state,chosen.has(c.key)]),s?sessionPublications(s):[]]);
       if(sig===binding.signature)continue;binding.signature=sig;
       binding.shadow.querySelector('.card')?.remove();const box=el('div',undefined,'card'),line=el('div',undefined,'line');
       line.append(publicationBadge(status,s?sessionPublications(s):[],s?.error?'tone-red':statusTone(status)));
       const label=el('label'),check=checkedInput('选择本场回放',on=>{if(currentListMode(list)==='replays')selectSession(s,on);},!s||!available.length||invalid,all);label.append(check,document.createTextNode('选择本场'));line.append(label);
-      button('投稿本场',()=>{if(currentListMode(list)!=='replays'||active||invalid||!s)return;chosen.clear();selectSession(s,true);review();},line,'primary').disabled=active||invalid||!available.length;
+      if(available.length||!clips.some(c=>['posted','duplicate'].includes(c.state)))button('投稿本场',()=>{if(currentListMode(list)!=='replays'||active||invalid||!s)return;chosen.clear();selectSession(s,true);review();},line,'primary').disabled=active||invalid||!available.length;
       if(s)addTimingButton(line,s);
-      box.append(line,el('div',s?`${clips.length} 段 · ${available.length} 段可投稿${clips.some(c=>c.state==='duplicate')?' · 重叠 / 标题冲突已拦下':''}`:plan?'请用“详细面板”核对本场，暂不提供快捷投稿。':'缓存和扫描结果将自动显示。','detail'));
+      box.append(line,el('div',s?`${clips.length} 段 · ${available.length} 段可直接投稿${clips.some(c=>c.state==='duplicate')?(clips.some(c=>c.state==='duplicate'&&c.message==='服务器已有同名标题')?' · 同名标题已拦下，请在详细面板核对':' · 重叠或同名已拦下，请在详细面板核对'):''}`:plan?'请用“详细面板”核对本场，暂不提供快捷投稿。':'缓存和扫描结果将自动显示。','detail'));
       if(s?.error)box.append(el('div',s.error,'detail error'));binding.shadow.append(box);
     }
     const signature=JSON.stringify([mode,chosen.size,active,invalid,phase.text,lastMessage,plan?.created,context?.key,cards.map(publicationCardIdentity),matched,origins,floating]);

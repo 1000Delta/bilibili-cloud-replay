@@ -345,6 +345,15 @@
     tb('重置本次调整').click();check(t().querySelectorAll('.segment').length===1,'reset returns to full range');
     GM_setValue('cut-drafts-v1-123','{}');
     tb('取消调整').click();chosen.clear();
+    const blockedReplay=plan.clips.find(c=>!c.manual),priorState=blockedReplay.state;
+    blockedReplay.state='duplicate';
+    const extraPanel=el('div');addTimingButton(extraPanel,session);
+    const supplement=[...extraPanel.querySelectorAll('button')].find(b=>b.textContent==='补充投稿');
+    check(supplement&&!supplement.disabled,'blocked default offers supplementary submission');
+    supplement.click();
+    check(groupTabs().length===1&&groupTabs()[0].dataset.group.startsWith('supp-')&&t().querySelector('.publish-cut').checked,'supplement starts selected on independent full recording timeline');
+    check(t().querySelector('.append-replay').disabled,'blocked default cannot be accidentally appended');
+    tb('取消调整').click();blockedReplay.state=priorState;GM_setValue('cut-drafts-v1-123','{}');
     const gapSession={...session,ranges:[[start+2,start+368],[start+371,end]]};
     const parts=gapSession.ranges.map(([a,b],i)=>({...made.clips[0],key:'gap'+i,start:a,end:b}));
     engine.snapshot={uid:'123',created:env.now(),token:'gap',clips:parts,sessions:[gapSession],published:[]};

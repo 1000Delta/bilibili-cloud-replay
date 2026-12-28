@@ -819,3 +819,17 @@ test('saved timing drives actual publication cooldown and rate-limit delay',asyn
   assert.equal(f.store['123'].nextSubmitAt,f.e.now()+seconds);
  }
 });
+
+test('manual publication and blocked default replay have independent indicators',()=>{
+  const session={start:100,end:200,liveKey:'1',coverage:{status:'未投稿'}};
+  const clips=[{state:'duplicate',blocked:true}];
+  const record={start:120,end:150,state:'已投稿'};
+  assert.equal(C.replayStatus(session,clips,[record]),'已有片段投稿');
+  assert.equal(C.replayStatus(session,clips,[{...record,liveKey:'2'}]),'投稿冲突待核对');
+  assert.equal(C.replayStatus(session,clips,[{...record,start:210,end:220}]),'投稿冲突待核对');
+  assert.equal(C.replayStatus(session,clips,[{...record,state:'处理中'}]),'片段处理中');
+  assert.equal(C.replayStatus(session,[{state:'ready'}],[]),'未投稿');
+  assert.equal(C.replayStatus({...session,coverage:{status:'已投稿'}},clips,[record]),'已投稿');
+  assert.equal(C.replayStatus(session,[{state:'rejected'}],[]),'投稿失败');
+  assert.equal(C.statusTone('已有片段投稿'),'tone-green');
+});
