@@ -93,6 +93,8 @@
     "selection memory is account specific",
     "reselecting restores future defaults and bulk discard stays local",
     "unpublished clip shows generated labels before submitting",
+    "empty keyframe response shows captured video frame at requested second",
+    "captured cover can be refreshed by timestamp",
     "manual tag entry before publication stays local",
     "new title replaces stale topic suggestions and keeps custom labels",
     "regeneration uses the current input and keeps manual labels",

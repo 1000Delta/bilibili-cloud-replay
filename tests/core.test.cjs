@@ -833,3 +833,38 @@ test('manual publication and blocked default replay have independent indicators'
   assert.equal(C.replayStatus(session,[{state:'rejected'}],[]),'投稿失败');
   assert.equal(C.statusTone('已有片段投稿'),'tone-green');
 });
+
+test('missing keyframe falls back to confirmed video bytes, restoring only the timestamp',async()=>{
+ const f=uploadFixture(),p=await f.engine.scan(),c=p.clips[0],keys=[c.key],review=f.engine.beginReview(p.token,keys);
+ const call=f.engine.call.bind(f.engine),ts=c.start+36;
+ f.engine.call=async(route,...args)=>route==='frames'?{list:[]}:call(route,...args);
+ const blob=new Blob([new Uint8Array([255,216,255,217])],{type:'image/jpeg'});
+ const preview={at:async n=>{assert.equal(n,ts);return blob;}};
+ const before=f.calls.length;
+ const choice=await f.engine.randomCover(c.key,undefined,ts,n=>f.engine.videoCover(c.key,preview,n));
+ assert.equal(choice.source,'video');assert.equal(choice.ts,ts);
+ await f.engine.saveCoverChoice(c.key,choice);
+ assert.deepEqual((await f.engine.savedCoverChoices(keys))[c.key],{source:'video',ts});
+ assert.equal(f.calls.length,before);
+ await assert.rejects(f.engine.videoCover(c.key,preview,c.end),/不在片段/);
+ await assert.rejects(f.engine.publish(keys,p.token,{[c.key]:{...choice,ts:ts+1}}),/未经本次确认/);
+ f.engine.endReview(review);
+ const reopened=f.engine.beginReview(p.token,keys);
+ assert.throws(()=>f.engine.saveCoverChoice(c.key,choice),/未经本次确认/);
+ const restored=await f.engine.videoCover(c.key,preview,ts);
+ await f.engine.publish(keys,p.token,{[c.key]:restored});
+ assert.deepEqual(f.calls.slice(before).map(c=>c.route),['upload','publish']);
+ assert.deepEqual(await f.calls[before].p.file.arrayBuffer(),await blob.arrayBuffer());
+ assert.equal(f.calls.at(-1).p.av_cover,'http://i0.hdslb.com/bfs/live/uploaded.jpg');
+ assert.ok(!JSON.stringify(f.store).includes('blob:'));
+ f.engine.endReview(reopened);
+});
+
+test('working keyframes and authentication errors do not trigger video reads',async()=>{
+ const f=fixture(),p=await f.engine.scan(),c=p.clips[0],review=f.engine.beginReview(p.token,[c.key]);
+ let reads=0;const fallback=()=>reads++;
+ assert.equal((await f.engine.randomCover(c.key,null,c.start,fallback)).source,'random');
+ f.engine.call=async()=>{throw Object.assign(Error('expired'),{apiCode:-101});};
+ await assert.rejects(f.engine.randomCover(c.key,null,c.start,fallback),/expired/);
+ assert.equal(reads,0);f.engine.endReview(review);
+});

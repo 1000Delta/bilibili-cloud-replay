@@ -158,6 +158,23 @@
     const reviewUI=()=>reviewLayer.shadowRoot,mediaReviewButton=text=>[...reviewUI().querySelectorAll('button')].find(b=>b.textContent===text);
     const waitMedia=async()=>{for(let i=0;i<200&&mediaReviewButton('刷新投稿状态').disabled;i++)await tick();check(!mediaReviewButton('刷新投稿状态').disabled,'publication dialog finishes current queue operation');};
     check(reviewUI().querySelectorAll('.tag-suggestions:not(.tag-manual) .tag-toggle').length>0,'unpublished clip shows generated labels before submitting');
+    {
+      const savedCall=engine.call,savedReader=replayPreview,stubRandom=engine.randomCover;
+      let requested,decoded;
+      const canvas=el('canvas');canvas.width=160;canvas.height=90;
+      const jpeg=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg'));
+      try{
+        engine.call=async(route,p)=>{if(route!=='frames')throw Error('unexpected write');requested=Number(p.time_list);return {list:[]};};
+        engine.randomCover=originalRandom;
+        replayPreview=()=>({at:async ts=>{decoded=ts;return jpeg;},close(){}});
+        mediaReviewButton('随机一帧').click();
+        for(let i=0;i<80&&!reviewUI().textContent.includes('录像截图');i++)await tick();
+        const img=reviewUI().querySelector('.cover-preview');
+        check(requested>=mediaStart&&requested===decoded&&img.src.startsWith('blob:')&&reviewUI().textContent.includes('录像截图'),'empty keyframe response shows captured video frame at requested second');
+        await img.decode();await engine.coverWrites;
+        check(!mediaReviewButton('按原时间取图').disabled,'captured cover can be refreshed by timestamp');
+      }finally{engine.call=savedCall;engine.randomCover=stubRandom;replayPreview=savedReader;}
+    }
     const beforePost=reviewUI().querySelector('.tag-suggestions input');
     beforePost.value='投稿自定义';beforePost.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));
     check([...reviewUI().querySelectorAll('.tag-toggle')].some(b=>b.textContent==='投稿自定义'&&b.getAttribute('aria-pressed')==='true')&&publishCalls===0,'manual tag entry before publication stays local');
