@@ -448,6 +448,50 @@
       tb('关闭播放').click();
     }finally{Object.defineProperty(HTMLIFrameElement.prototype,'src',srcDescriptor);}
     tb('取消调整').click();GM_setValue('cut-drafts-v1-123','{}');
+    {
+      const originalPlan=plan,priorBook=structuredClone(window.testLedger),oldSnapshot=engine.snapshot;
+      const zero=start+2,source={...session,end:start+1504,ranges:[[zero,start+1502]]};
+      engine.snapshot=plan={...oldSnapshot,clips:[{...made.clips[0],start:zero,end:start+1502}],sessions:[source]};
+      const template={version:1,live_key:liveKey,time_base:'recording_start',group:'歌曲组',clips:Array.from({length:6},(_,i)=>({
+        start:cutClock(10+i*200),end:cutClock(190+i*200),title:'【测试】Demo Song '+i+' 95% FC',tags:['节奏光剑','Demo Song '+i,'95%','FC','!bsr abc'],cover:{mode:'random'},selected:true
+      }))};
+      let imported;
+      const open=()=>timingEditor(plan,liveKey,[made.clips[0].key],result=>imported=result);
+      open();tb('导入 JSON').click();
+      const text=input('切片 JSON'),confirm=tb('创建独立草稿组');
+      text.value=JSON.stringify({...template,live_key:'wrong'});tb('校验并预览').click();
+      check(confirm.disabled&&t().textContent.includes('live_key'),'wrong session blocks JSON import');
+      text.value=JSON.stringify(template);tb('校验并预览').click();
+      check(!confirm.disabled&&t().querySelectorAll('.json-import table tr').length===7,'six editable import rows');
+      input('第 2 条 start').value='00:00:18';input('第 2 条 start').dispatchEvent(new Event('input'));
+      check(confirm.disabled&&t().textContent.includes('第 2 条 clips[1]'),'overlap reported with original row number');
+      input('第 2 条 start').value=template.clips[1].start;input('第 2 条 start').dispatchEvent(new Event('input'));
+      confirm.click();
+      check(t().querySelectorAll('.segment').length===6&&readDraft('123',liveKey).cuts.filter(c=>c.imported).length===6,'independent local group saved');
+      tb('取消调整').click();open();[...t().querySelectorAll('.group-nav button')].find(n=>n.textContent.includes('歌曲组')).click();
+      tb('导入 JSON').click();
+      const file=input('选择 JSON 文件'),dt=new DataTransfer();
+      dt.items.add(new File([JSON.stringify({...template,group:'重复组'})],'songs.json'));file.files=dt.files;
+      await file.onchange();
+      check(tb('创建独立草稿组').disabled&&t().textContent.includes('已存在于'),'file import rejects renamed duplicate');
+      t().querySelector('.json-import').close();
+      tb('仅预览本组投稿').click();for(let i=0;i<50&&!imported;i++)await tick();
+      check(imported?.keys.length===6&&imported.plan.clips.filter(c=>c.manual).every((c,i)=>c.title===template.clips[i].title&&c.start===zero+10+200*i),'only imported songs enter preview with exact titles');
+      plan=imported.plan;chosen.clear();for(const k of imported.keys)chosen.add(k);
+      const orig=engine.randomCover;let requests=0;
+      engine.randomCover=async key=>{requests++;const c=plan.clips.find(c=>c.key===key);return {source:'random',ts:c.start+1,url:mediaURL};};
+      const save=engine.saveCoverChoice;engine.saveCoverChoice=async()=>{};
+      await review();for(let i=0;i<50&&requests<6;i++)await tick();await tick();
+      const cards=[...reviewUI().querySelectorAll('.cover-row')];
+      check(cards.length===6&&requests===6&&cards.every(c=>c.querySelectorAll('.tag-toggle[aria-pressed=true]').length===5),'six random previews preserve explicit tags');
+      const title=cards[0].querySelector('.title-input');title.value='New';title.dispatchEvent(new Event('input'));
+      check(cards[0].querySelectorAll('.tag-toggle[aria-pressed=true]').length===5,'title changes preserve imported tags');
+      const height=Math.max(...cards.map(c=>Math.ceil(c.getBoundingClientRect().height)));
+      check(height<=80,'compact six-song preview rows stay within 80px at tested widths');
+      title.value=template.clips[0].title;title.dispatchEvent(new Event('input'));if(window.bcrCapture)await window.bcrCapture('six-imports');
+      reviewUI().querySelector('.dialog-actions button').click();engine.randomCover=orig;engine.saveCoverChoice=save;
+      chosen.clear();plan=originalPlan;engine.snapshot=oldSnapshot;window.testLedger=priorBook;GM_setValue('cut-drafts-v1-123','{}');
+    }
     streamReads=0; // Count reads for the new timeline independently of review cover extraction.
     const longEnd=start+CHUNK*2+600,longSession={...session,end:longEnd,ranges:[[start,longEnd]]},longMade=makeClips({live_key:liveKey,start_time:start,end_time:longEnd,live_info:{title:'满长片段',cover:'https://i0.hdslb.com/bfs/live/mock.jpg'}},{list:[{start_time:start,end_time:longEnd}]});
     engine.snapshot={uid:'123',created:env.now(),token:'full-length',clips:longMade.clips,sessions:[longSession],published:[]};timingEditor(engine.snapshot,liveKey,longMade.clips.map(c=>c.key),()=>{});

@@ -251,3 +251,31 @@ test('review hierarchy partitions videos by replay even when group IDs repeat',(
  const groups=C.reviewGroups([{liveKey:'1',start:1,end:2},{liveKey:'1',start:2,end:3},{liveKey:'2',start:1,end:2}]);
  assert.deepEqual([...groups.values()].map(g=>g.size),[2,1]);
 });
+
+const recording={liveKey:'123456',start:100,end:502,ranges:[[102,200],[210,500]]};
+const song={start:'00:00:00',end:'00:01:30',title:'【游戏】Song  98% FC',tags:[],cover:{mode:'random'}};
+const batch=(...clips)=>({version:1,time_base:'recording_start',live_key:recording.liveKey,group:'歌单',clips});
+test('JSON import uses recording zero, honors optional selection and all four cover strategies',()=>{
+ for(const mode of ['first','random','default','at']){
+  const cover=mode==='at'?{mode,time:'00:00:15'}:{mode};
+  const result=C.importCuts(batch({...song,cover,selected:false}),recording);
+  assert.deepEqual(result.errors,[]);
+  const [cut]=result.cuts;
+  assert.equal(cut.start,102);assert.equal(cut.end,192);assert.equal(cut.topic,song.title);
+  assert.equal(cut.publish,false);assert.deepEqual(cut.imported.tags,[]);
+  assert.equal(cut.imported.ts,mode==='at'?117:null);
+ }
+});
+test('import flags invalid rows, gaps, account-independent session mismatch, duplicates and tag limits',()=>{
+ for(const invalid of [{tags:['x'.repeat(21)]},{tags:Array.from({length:11},(_,i)=>String(i))},{tags:['A','A']},{selected:1},{end:'00:07:00'},{end:'00:01:42'},{title:' '},{cover:{mode:'at',time:song.end}},{cover:{mode:'url'}},{extra:1}]){
+  assert.ok(C.importCuts(batch({...song,...invalid}),recording).errors[0].includes('第 1 条'));
+ }
+ assert.throws(()=>C.importCuts({...batch(song),live_key:123456},recording));
+ assert.throws(()=>C.importCuts({...batch(song),time_base:'broadcast'},recording));
+ assert.ok(C.importCuts(batch(song,song),recording).errors.length);
+ assert.ok(C.importCuts(batch(song),recording,[],[{title:song.title}]).errors.length);
+ const after={...song,start:song.end,end:'00:03:00',title:'other'};
+ assert.equal(C.importCuts(batch(song,after),recording).errors.length,0);
+ assert.equal(C.importCuts(batch(song,after),recording).warnings.length,1);
+ assert.ok(C.importCuts(batch({...after,cover:{mode:'at',time:'00:01:45'}}),recording).errors.length);
+});

@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "live_key": "900000000000000001",
+  "time_base": "recording_start",
+  "group": "单曲精选 · 示例",
+  "clips": [
+    {
+      "start": "00:01:00",
+      "end": "00:03:50",
+      "title": "【节奏光剑】晨光",
+      "tags": [
+        "节奏光剑",
+        "晨光"
+      ],
+      "cover": {
+        "mode": "random"
+      },
+      "selected": true
+    },
+    {
+      "start": "00:05:00",
+      "end": "00:07:50",
+      "title": "【节奏光剑】海风",
+      "tags": [
+        "节奏光剑",
+        "海风"
+      ],
+      "cover": {
+        "mode": "random"
+      },
+      "selected": true
+    },
+    {
+      "start": "00:09:00",
+      "end": "00:11:50",
+      "title": "【节奏光剑】星轨",
+      "tags": [
+        "节奏光剑",
+        "星轨"
+      ],
+      "cover": {
+        "mode": "random"
+      },
+      "selected": true
+    },
+    {
+      "start": "00:13:00",
+      "end": "00:15:50",
+      "title": "【节奏光剑】雨幕",
+      "tags": [
+        "节奏光剑",
+        "雨幕"
+      ],
+      "cover": {
+        "mode": "random"
+      },
+      "selected": true
+    },
+    {
+      "start": "00:17:00",
+      "end": "00:19:50",
+      "title": "【节奏光剑】远航",
+      "tags": [
+        "节奏光剑",
+        "远航"
+      ],
+      "cover": {
+        "mode": "random"
+      },
+      "selected": true
+    },
+    {
+      "start": "00:21:00",
+      "end": "00:23:50",
+      "title": "【节奏光剑】归途",
+      "tags": [
+        "节奏光剑",
+        "归途"
+      ],
+      "cover": {
+        "mode": "random"
+      },
+      "selected": true
+    }
+  ]
+}
